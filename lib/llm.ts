@@ -46,7 +46,44 @@ Return JSON of shape:
    "tags":[8 strings],"suggestedPrice":number}]}`;
 }
 
-export type ScoreResult = { ranked: { genre: string; opportunityScore: number; reasoning: string }[]; concepts: Concept[] };
+export type ScoreResult = { ranked: { genre: string; opportunityScore: number; reasoning: string }[]; concepts: Concept[]; via: string };
+
+function stripFences(raw: string): string {
+  const t = raw.trim();
+  const m = t.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/);
+  return (m ? m[1] : t).trim();
+}
+
+/** gpt-4o direct on the OpenAI API. */
+async function viaOpenAI(key: string, system: string, user: string): Promise<string> {
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: "gpt-4o",
+      temperature: 0.8,
+      response_format: { type: "json_object" },
+      messages: [{ role: "system", content: system }, { role: "user", content: user }],
+    }),
+  });
+  if (!res.ok) throw new Error(`OpenAI ${res.status}: ${(await res.text()).slice(0, 400)}`);
+  const json = (await res.json()) as { choices: { message: { content: string } }[] };
+  return json.choices[0].message.content;
+}
+
+/** Same gpt-4o, reached through fal.ai's any-llm gateway. Used when OPENAI_API_KEY is absent. */
+async function viaFal(key: string, system: string, user: string): Promise<string> {
+  const res = await fetch("https://fal.run/fal-ai/any-llm", {
+    method: "POST",
+    headers: { Authorization: `Key ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "openai/gpt-4o", system_prompt: system, prompt: user }),
+  });
+  if (!res.ok) throw new Error(`fal any-llm ${res.status}: ${(await res.text()).slice(0, 400)}`);
+  const json = (await res.json()) as { output?: string; error?: string };
+  if (json.error) throw new Error(`fal any-llm: ${json.error}`);
+  if (!json.output) throw new Error("fal any-llm returned no output");
+  return json.output;
+}
 
 /** Stage 3 - OpenAI gpt-4o scores the genres and designs the top 3. */
 export async function runScoreAndDesign(category: string, demand: DemandResult, markets: Market[]): Promise<ScoreResult> {
@@ -54,27 +91,21 @@ export async function runScoreAndDesign(category: string, demand: DemandResult, 
   const payload = { category, genres: demand.genres.map((g) => g.name), markets: markets.map((m) => [m.genre, m.listingCount, m.priceMedian]) };
 
   const { value } = await cached<ScoreResult>("design", payload, async () => {
-    if (!key) {
-      throw new Error(
-        "OPENAI_API_KEY is empty. Stage 3 (score + design, gpt-4o) cannot run. Add the key to .env.local and re-run — every other stage is live."
-      );
+    const user = userPrompt(category, demand, markets);
+    const falKey = process.env.THREED_API_KEY;
+    let raw: string;
+    let via: string;
+    if (key) {
+      raw = await viaOpenAI(key, SYSTEM, user);
+      via = "openai/gpt-4o";
+    } else if (falKey) {
+      raw = await viaFal(falKey, SYSTEM, user);
+      via = "fal.ai any-llm -> openai/gpt-4o";
+    } else {
+      throw new Error("No OPENAI_API_KEY and no THREED_API_KEY - stage 3 cannot reach gpt-4o.");
     }
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "gpt-4o",
-        temperature: 0.8,
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: SYSTEM },
-          { role: "user", content: userPrompt(category, demand, markets) },
-        ],
-      }),
-    });
-    if (!res.ok) throw new Error(`OpenAI ${res.status}: ${(await res.text()).slice(0, 400)}`);
-    const json = (await res.json()) as { choices: { message: { content: string } }[] };
-    const parsed = JSON.parse(json.choices[0].message.content) as ScoreResult;
+    const parsed = JSON.parse(stripFences(raw)) as ScoreResult;
+    parsed.via = via;
 
     // enforce the fixed 3D-prompt suffix regardless of what the model returned
     for (const c of parsed.concepts ?? []) {
