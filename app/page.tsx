@@ -46,6 +46,7 @@ export default function Home() {
     const reader = res.body!.getReader();
     const dec = new TextDecoder();
     let buf = "";
+    try {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -66,6 +67,9 @@ export default function Home() {
         else if (ev.type === "fatal") setFatal(ev.error);
         else if (ev.type === "done") { setRunning(false); setClock(ev.elapsed); }
       }
+    }
+    } catch (e) {
+      setFatal(`stream dropped: ${(e as Error).message} — every completed stage is cached, press FORGE to resume instantly`);
     }
     setRunning(false);
   }, [category]);

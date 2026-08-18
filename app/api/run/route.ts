@@ -10,6 +10,16 @@ export const runtime = "nodejs";
 export const maxDuration = 800;
 
 const enc = new TextEncoder();
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** gpt-4o sometimes rewords a genre label; never let that blank out the evidence quote. */
+function matchGenre<T extends { name: string }>(genres: T[], label: string): T | undefined {
+  const exact = genres.find((g) => g.name === label) ?? genres.find((g) => norm(g.name) === norm(label));
+  if (exact) return exact;
+  const words = label.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
+  return genres.find((g) => words.some((w) => g.name.toLowerCase().includes(w)));
+}
+
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 28);
 
 export async function POST(req: NextRequest) {
@@ -18,7 +28,17 @@ export async function POST(req: NextRequest) {
 
   const stream = new ReadableStream({
     async start(controller) {
-      const send = (obj: unknown) => controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
+      let closed = false;
+      const send = (obj: unknown) => {
+        if (closed) return;
+        controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
+      };
+      // keepalive: long stages (mesh generation) leave minutes of silence, which browsers
+      // treat as an idle connection and suspend. A comment frame every 2s keeps it hot.
+      const heartbeat = setInterval(() => {
+        if (closed) return;
+        try { controller.enqueue(enc.encode(`: ping ${Date.now() - t0}\n\n`)); } catch { /* stream gone */ }
+      }, 2000);
       const log = (msg: string) => send({ type: "log", msg, t: Date.now() - t0 });
       const stage = (id: string, status: string, detail?: string, ms?: number) =>
         send({ type: "stage", stage: id, status, detail, ms: ms ?? Date.now() - t0 });
@@ -62,8 +82,8 @@ export async function POST(req: NextRequest) {
           type: "concepts",
           data: concepts.map((c) => ({
             concept: c,
-            market: markets.find((m) => m.genre === c.genre) ?? { genre: c.genre, listingCount: null, priceMin: null, priceMedian: null, priceMax: null, reviewsTotal: null, ratedListings: 0, avgRating: null, sampled: 0, status: "error" },
-            evidence: demand.genres.find((g) => g.name === c.genre)?.evidence ?? [],
+            market: markets.find((m) => m.genre === c.genre) ?? markets.find((m) => norm(m.genre) === norm(c.genre)) ?? { genre: c.genre, listingCount: null, priceMin: null, priceMedian: null, priceMax: null, reviewsTotal: null, ratedListings: 0, avgRating: null, sampled: 0, status: "error" },
+            evidence: matchGenre(demand.genres, c.genre)?.evidence ?? [],
           })),
           ranked: design.ranked ?? [],
         });
@@ -87,7 +107,7 @@ export async function POST(req: NextRequest) {
               stage("print", "running", `checking mesh ${meshesDone}`);
               const pc = await printCheck(mesh.localPath);
               printsDone++;
-              const market = markets.find((m) => m.genre === c.genre);
+              const market = markets.find((m) => m.genre === c.genre) ?? markets.find((m) => norm(m.genre) === norm(c.genre));
               const basis = market?.priceMedian ?? c.suggestedPrice ?? null;
               const margin = basis !== null && !pc.error ? Number((basis - pc.materialCost).toFixed(2)) : null;
               send({ type: "print", index: i, print: pc, margin, marginBasis: market?.priceMedian != null ? "etsy median" : "suggested price" });
@@ -103,6 +123,8 @@ export async function POST(req: NextRequest) {
       } catch (e) {
         send({ type: "fatal", error: (e as Error).message });
       } finally {
+        clearInterval(heartbeat);
+        closed = true;
         controller.close();
       }
     },
