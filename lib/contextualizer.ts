@@ -159,6 +159,8 @@ const DESIGN_SCHEMA = {
     brief: { type: "string", description: "3-5 sentence market brief condensing the demand evidence and the Etsy data" },
     concepts: {
       type: "array",
+      minItems: 3,
+      maxItems: 3,
       items: {
         type: "object",
         properties: {
@@ -169,7 +171,7 @@ const DESIGN_SCHEMA = {
           hunyuanPrompt: { type: "string", description: "visual prompt describing form, silhouette, surface and material" },
           listingTitle: { type: "string" },
           listingDescription: { type: "string" },
-          tags: { type: "array", items: { type: "string" } },
+          tags: { type: "array", minItems: 8, maxItems: 8, items: { type: "string" } },
           suggestedPrice: { type: "number" },
         },
         required: ["genre", "reasoning", "conceptName", "conceptDescription", "hunyuanPrompt", "listingTitle", "listingDescription", "tags", "suggestedPrice"],
@@ -231,18 +233,27 @@ export async function contextualize(
 
   const { value } = await cached<Design>(
     "design",
-    { category, genres: top.map((g) => g.name), scores: top.map((g) => scores.get(g.name)?.score), v: 3 },
+    { category, genres: top.map((g) => g.name), scores: top.map((g) => scores.get(g.name)?.score), v: 4 },
     async () => {
-      const raw = await geminiJson<Design>(
+      const ask = async (extra: string) => geminiJson<Design>(
         DESIGN_SYSTEM,
         `Category: "${category}"\n\nEverything the research stage found:\n\n${evidenceBlock}\n\n` +
           `Write a market brief condensing this, then design ORIGINAL product for exactly these ${top.length} genres, ` +
           `highest score first: ${top.map((g) => g.name).join(", ")}.\n` +
           `For each: an original concept, a Hunyuan3D visual prompt, an Etsy listing title, a 2-3 sentence description, ` +
-          `exactly 8 tags, and a suggestedPrice in USD informed by the organic p25-p75 band shown above (NOT the promoted prices).`,
+          `exactly 8 tags, and a suggestedPrice in USD informed by the organic p25-p75 band shown above (NOT the promoted prices).${extra}`,
         DESIGN_SCHEMA,
         0.85
       );
+
+      let raw = await ask("");
+      if ((raw.concepts?.length ?? 0) < top.length) {
+        // the model under-delivered; the count is load-bearing for the UI, so ask once more explicitly
+        raw = await ask(`\n\nCRITICAL: you must return EXACTLY ${top.length} concepts, one per genre listed. Do not merge or omit any.`);
+      }
+      if ((raw.concepts?.length ?? 0) < top.length) {
+        throw new Error(`Gemini returned ${raw.concepts?.length ?? 0} concepts, expected ${top.length}`);
+      }
 
       // the framing suffix is enforced in code, never left to the model
       for (const c of raw.concepts ?? []) {

@@ -10,7 +10,12 @@
     "prewarm": "DOTENV_CONFIG_PATH=.env.local tsx scripts/prewarm.ts",
     "demo": "FF_OFFLINE=1 next dev -p 3400",
     "test:exa": "DOTENV_CONFIG_PATH=.env.local tsx scripts/test-exa.ts",
-    "test:llm": "DOTENV_CONFIG_PATH=.env.local tsx scripts/test-llm.ts"
+    "test:llm": "DOTENV_CONFIG_PATH=.env.local tsx scripts/test-llm.ts",
+    "test:pipeline": "DOTENV_CONFIG_PATH=.env.local tsx scripts/test-pipeline.ts",
+    "test:econ": "tsx scripts/test-econ.ts",
+    "test:score": "tsx scripts/test-score.ts",
+    "test:hunyuan": "DOTENV_CONFIG_PATH=.env.local tsx scripts/test-hunyuan.ts",
+    "test:gemini": "DOTENV_CONFIG_PATH=.env.local tsx scripts/test-gemini.ts"
   },
   "dependencies": {
     "@types/three": "^0.185.4",
