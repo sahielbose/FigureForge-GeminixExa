@@ -21,6 +21,8 @@ export type Market = {
   priceMedian: number | null;
   priceMax: number | null;
   reviewsTotal: number | null;
+  ratedListings: number;
+  avgRating: number | null;
   sampled: number;
   status: "ok" | "timeout" | "error";
   note?: string;

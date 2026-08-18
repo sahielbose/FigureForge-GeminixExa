@@ -32,7 +32,7 @@ function priceOf(it: Item): number | null {
 }
 
 function reviewsOf(it: Item): number | null {
-  return num(it.reviewsCount ?? it.numReviews ?? it.reviews ?? it.shopReviewsCount ?? it.listingReviewsCount ?? it.totalReviews);
+  return num(it.sellerReviewCount ?? it.reviewsCount ?? it.numReviews ?? it.reviews ?? it.sellerSales ?? it.inCartCount);
 }
 
 function median(xs: number[]): number {
@@ -44,6 +44,7 @@ function median(xs: number[]): number {
 function summarize(genre: string, items: Item[]): Market {
   const prices = items.map(priceOf).filter((p): p is number => p !== null && p > 0 && p < 2000);
   const reviews = items.map(reviewsOf).filter((r): r is number => r !== null);
+  const ratings = items.map((it) => num(it.rating)).filter((r): r is number => r !== null && r > 0);
   return {
     genre,
     listingCount: items.length,
@@ -51,6 +52,8 @@ function summarize(genre: string, items: Item[]): Market {
     priceMedian: prices.length ? Number(median(prices).toFixed(2)) : null,
     priceMax: prices.length ? Math.max(...prices) : null,
     reviewsTotal: reviews.length ? reviews.reduce((a, b) => a + b, 0) : null,
+    ratedListings: ratings.length,
+    avgRating: ratings.length ? Number((ratings.reduce((a, b) => a + b, 0) / ratings.length).toFixed(2)) : null,
     sampled: prices.length,
     status: "ok",
   };
@@ -63,7 +66,7 @@ export async function runSupply(genre: string, onLog?: (m: string) => void): Pro
   const hit = readCache<Market>(ck);
   if (hit) return hit;
   if (process.env.FF_OFFLINE === "1") {
-    return { genre, listingCount: null, priceMin: null, priceMedian: null, priceMax: null, reviewsTotal: null, sampled: 0, status: "error", note: "offline cache miss" };
+    return { genre, listingCount: null, priceMin: null, priceMedian: null, priceMax: null, reviewsTotal: null, ratedListings: 0, avgRating: null, sampled: 0, status: "error", note: "offline cache miss" };
   }
 
   const started = Date.now();
@@ -71,7 +74,7 @@ export async function runSupply(genre: string, onLog?: (m: string) => void): Pro
     const startRes = await fetch(`${API}/acts/${ACTOR}/runs?timeout=90&memory=1024`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ searchQuery: query, maxItems: 40, sort: "most_relevant", currency: "USD", excludeDigitalDownloads: true }),
+      body: JSON.stringify({ searchQuery: query, maxItems: 40, sort: "most_relevant", currency: "USD", excludeDigitalDownloads: true, enrichListingDetails: true }),
     });
     if (!startRes.ok) throw new Error(`apify start ${startRes.status}: ${(await startRes.text()).slice(0, 200)}`);
     const { data } = (await startRes.json()) as { data: { id: string; defaultDatasetId: string } };
@@ -94,7 +97,7 @@ export async function runSupply(genre: string, onLog?: (m: string) => void): Pro
     if (!["SUCCEEDED"].includes(status) && items.length === 0) {
       // hard timeout with nothing scraped: degrade, never block the UI
       void fetch(`${API}/actor-runs/${data.id}/abort`, { method: "POST", headers: { Authorization: `Bearer ${token()}` } }).catch(() => {});
-      const degraded: Market = { genre, listingCount: null, priceMin: null, priceMedian: null, priceMax: null, reviewsTotal: null, sampled: 0, status: "timeout", note: `actor ${status} after ${Math.round((Date.now() - started) / 1000)}s` };
+      const degraded: Market = { genre, listingCount: null, priceMin: null, priceMedian: null, priceMax: null, reviewsTotal: null, ratedListings: 0, avgRating: null, sampled: 0, status: "timeout", note: `actor ${status} after ${Math.round((Date.now() - started) / 1000)}s` };
       return degraded;
     }
 
@@ -104,6 +107,6 @@ export async function runSupply(genre: string, onLog?: (m: string) => void): Pro
     onLog?.(`apify ${genre}: ${out.listingCount} listings, median $${out.priceMedian}`);
     return out;
   } catch (e) {
-    return { genre, listingCount: null, priceMin: null, priceMedian: null, priceMax: null, reviewsTotal: null, sampled: 0, status: "error", note: (e as Error).message };
+    return { genre, listingCount: null, priceMin: null, priceMedian: null, priceMax: null, reviewsTotal: null, ratedListings: 0, avgRating: null, sampled: 0, status: "error", note: (e as Error).message };
   }
 }

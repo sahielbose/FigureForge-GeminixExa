@@ -15,7 +15,7 @@ function userPrompt(category: string, demand: DemandResult, markets: Market[]): 
   const supply = markets
     .map((m) =>
       m.status === "ok"
-        ? `- ${m.genre}: ${m.listingCount} Etsy listings, price min/median/max $${m.priceMin}/$${m.priceMedian}/$${m.priceMax}, ${m.reviewsTotal ?? 0} total reviews`
+        ? `- ${m.genre}: ${m.listingCount} Etsy listings, price min/median/max $${m.priceMin}/$${m.priceMedian}/$${m.priceMax}, ${m.ratedListings} listings carry star ratings (avg ${m.avgRating ?? "n/a"})`
         : `- ${m.genre}: market data unavailable (${m.status})`
     )
     .join("\n");
