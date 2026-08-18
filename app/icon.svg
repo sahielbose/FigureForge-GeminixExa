@@ -1,0 +1,32 @@
+<svg width="64" height="64" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d1013"/>
+      <stop offset="100%" stop-color="#07090c"/>
+    </linearGradient>
+    <linearGradient id="facet" x1="20" y1="8" x2="44" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dfaf5"/>
+      <stop offset="100%" stop-color="#22a6c9"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <rect x="1" y="1" width="62" height="62" rx="13" fill="none" stroke="#7dfaf5" stroke-opacity="0.15"/>
+
+  <!-- low-poly figurine silhouette: head, torso, base -->
+  <g>
+    <!-- head -->
+    <polygon points="32,8 40,16 32,22 24,16" fill="#a9fdf8"/>
+    <!-- neck/shoulders -->
+    <polygon points="24,16 32,22 22,30 16,24" fill="#41d6d1"/>
+    <polygon points="40,16 48,24 42,30 32,22" fill="#22a6c9"/>
+    <!-- torso -->
+    <polygon points="22,30 32,22 42,30 38,44 26,44" fill="url(#facet)"/>
+    <!-- base -->
+    <polygon points="26,44 38,44 44,54 20,54" fill="#146277"/>
+  </g>
+
+  <!-- forge spark accent -->
+  <circle cx="47" cy="14" r="2.6" fill="#ffffff"/>
+  <circle cx="47" cy="14" r="5.5" fill="#7dfaf5" fill-opacity="0.25"/>
+</svg>

@@ -1,4 +1,5 @@
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { keyFor, readCache, writeCache } from "./cache";
 
@@ -6,14 +7,21 @@ import { keyFor, readCache, writeCache } from "./cache";
  *
  *  Hunyuan3D is image-conditioned, so text reaches it in two hops:
  *    flux/schnell  (text -> 1024px image, ~2s)
- *    hunyuan3d/v2/turbo (image -> textured GLB, ~30s)
- *  Verified end to end: genuine glTF 2.0 binary, ~40k triangles, ~31s total.
- *  That is roughly 3x faster than the Rodin text-to-3D path it replaces. */
+ *    hunyuan3d/v2/turbo (image -> textured GLB, 25-190s observed - highly variable)
+ *
+ *  Storage: Vercel's serverless filesystem is read-only outside /tmp, and /tmp doesn't
+ *  persist across invocations or serve publicly. Locally this writes straight into
+ *  public/meshes like before; on Vercel it writes to /tmp (so printCheck, running in the
+ *  SAME invocation right after, has a real file to read) and separately uploads to Vercel
+ *  Blob for durable public serving to the browser. */
 
 const FLUX = "https://fal.run/fal-ai/flux/schnell";
 const HUNYUAN = "https://fal.run/fal-ai/hunyuan3d/v2/turbo";
-const MESH_DIR = path.join(process.cwd(), "public", "meshes");
-const STEP_TIMEOUT_MS = 240_000; // fal latency is highly variable: 28s observed, 98s also observed
+const STEP_TIMEOUT_MS = 240_000; // fal latency is highly variable: 28s observed, 190s also observed
+
+const ON_VERCEL = !!process.env.VERCEL;
+const LOCAL_MESH_DIR = path.join(process.cwd(), "public", "meshes");
+const TMP_MESH_DIR = path.join(os.tmpdir(), "meshes");
 
 function auth(): string {
   const key = process.env.THREED_API_KEY;
@@ -42,7 +50,9 @@ async function postJson<T>(url: string, body: unknown, label: string): Promise<T
 }
 
 export type MeshResult = {
+  /** public URL the browser fetches - a Blob URL on Vercel, /meshes/... locally */
   meshUrl: string;
+  /** a real local filesystem path readable within THIS invocation, for printCheck */
   localPath: string;
   bytes: number;
   cached: boolean;
@@ -50,14 +60,50 @@ export type MeshResult = {
   seconds: number;
 };
 
-export async function generateMesh(prompt: string, slug: string, onLog?: (m: string) => void): Promise<MeshResult> {
-  if (!fs.existsSync(MESH_DIR)) fs.mkdirSync(MESH_DIR, { recursive: true });
+type CacheEntry = { file: string; bytes: number; image: string | null; meshUrl?: string };
 
+async function persist(buf: Buffer, file: string): Promise<{ meshUrl: string; localPath: string }> {
+  if (ON_VERCEL) {
+    if (!fs.existsSync(TMP_MESH_DIR)) fs.mkdirSync(TMP_MESH_DIR, { recursive: true });
+    const localPath = path.join(TMP_MESH_DIR, file);
+    fs.writeFileSync(localPath, buf);
+    const { put } = await import("@vercel/blob");
+    const blob = await put(`meshes/${file}`, buf, {
+      access: "public",
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      contentType: "model/gltf-binary",
+    });
+    return { meshUrl: blob.url, localPath };
+  }
+  if (!fs.existsSync(LOCAL_MESH_DIR)) fs.mkdirSync(LOCAL_MESH_DIR, { recursive: true });
+  const localPath = path.join(LOCAL_MESH_DIR, file);
+  fs.writeFileSync(localPath, buf);
+  return { meshUrl: `/meshes/${file}`, localPath };
+}
+
+/** On a cache hit on Vercel, the /tmp file from the original invocation is long gone -
+ *  re-download the durable Blob copy so printCheck has a real file in THIS invocation. */
+async function ensureLocalCopy(meshUrl: string, file: string): Promise<string> {
+  if (!ON_VERCEL) return path.join(LOCAL_MESH_DIR, file);
+  if (!fs.existsSync(TMP_MESH_DIR)) fs.mkdirSync(TMP_MESH_DIR, { recursive: true });
+  const localPath = path.join(TMP_MESH_DIR, file);
+  if (!fs.existsSync(localPath)) {
+    const res = await fetch(meshUrl);
+    if (!res.ok) throw new Error(`re-fetching cached mesh ${meshUrl} failed: ${res.status}`);
+    fs.writeFileSync(localPath, Buffer.from(await res.arrayBuffer()));
+  }
+  return localPath;
+}
+
+export async function generateMesh(prompt: string, slug: string, onLog?: (m: string) => void): Promise<MeshResult> {
   const ck = keyFor("mesh-hunyuan", prompt);
-  const hit = readCache<{ file: string; bytes: number; image: string | null }>(ck);
-  if (hit && fs.existsSync(path.join(MESH_DIR, hit.file))) {
+  const hit = await readCache<CacheEntry>(ck);
+  if (hit && (ON_VERCEL || fs.existsSync(path.join(LOCAL_MESH_DIR, hit.file)))) {
     onLog?.(`mesh cache hit ${hit.file}`);
-    return { meshUrl: `/meshes/${hit.file}`, localPath: path.join(MESH_DIR, hit.file), bytes: hit.bytes, cached: true, conceptImageUrl: hit.image, seconds: 0 };
+    const meshUrl = hit.meshUrl ?? `/meshes/${hit.file}`;
+    const localPath = await ensureLocalCopy(meshUrl, hit.file);
+    return { meshUrl, localPath, bytes: hit.bytes, cached: true, conceptImageUrl: hit.image, seconds: 0 };
   }
   if (process.env.FF_OFFLINE === "1") throw new Error(`OFFLINE cache miss for mesh "${prompt.slice(0, 40)}…"`);
 
@@ -77,10 +123,10 @@ export async function generateMesh(prompt: string, slug: string, onLog?: (m: str
     { input_image_url: imageUrl, textured_mesh: true },
     "hunyuan3d/v2/turbo"
   );
-  const meshUrl = mesh.model_mesh?.url;
-  if (!meshUrl) throw new Error("hunyuan3d returned no model_mesh.url");
+  const meshFileUrl = mesh.model_mesh?.url;
+  if (!meshFileUrl) throw new Error("hunyuan3d returned no model_mesh.url");
 
-  const bin = await fetch(meshUrl);
+  const bin = await fetch(meshFileUrl);
   if (!bin.ok) throw new Error(`mesh download ${bin.status}`);
   const buf = Buffer.from(await bin.arrayBuffer());
   if (buf.subarray(0, 4).toString("ascii") !== "glTF") {
@@ -88,10 +134,10 @@ export async function generateMesh(prompt: string, slug: string, onLog?: (m: str
   }
 
   const file = `${slug}-${ck.split("__")[1]}.glb`;
-  fs.writeFileSync(path.join(MESH_DIR, file), buf);
-  writeCache(ck, { file, bytes: buf.length, image: imageUrl });
+  const { meshUrl, localPath } = await persist(buf, file);
+  await writeCache(ck, { file, bytes: buf.length, image: imageUrl, meshUrl });
   const seconds = (Date.now() - t0) / 1000;
   onLog?.(`mesh ${file} (${(buf.length / 1e6).toFixed(1)} MB) in ${seconds.toFixed(1)}s`);
 
-  return { meshUrl: `/meshes/${file}`, localPath: path.join(MESH_DIR, file), bytes: buf.length, cached: false, conceptImageUrl: imageUrl, seconds };
+  return { meshUrl, localPath, bytes: buf.length, cached: false, conceptImageUrl: imageUrl, seconds };
 }
