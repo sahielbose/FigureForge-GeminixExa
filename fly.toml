@@ -1,0 +1,31 @@
+# Fly.io configuration for Figure Forge
+app = "figureforcehackathon"
+primary_region = "sfo"
+
+[build]
+  builder = "heroku"
+
+[env]
+  # API keys — set these via `flyctl secrets set KEY=value`
+  APIFY_API_TOKEN = ""
+  EXA_API_KEY = ""
+  GEMINI_API_KEY = ""
+  GEMINI_MODEL = "gemini-2.0-flash"
+  THREED_API_KEY = ""
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = true
+  auto_start_machines = true
+
+[processes]
+  app = "node server.js"
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 3000
+  [services.concurrency]
+    type = "connections"
+    hard_limit = 1000
+    soft_limit = 500

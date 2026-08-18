@@ -9,7 +9,7 @@ import { printCheck } from "@/lib/printcheck";
 import type { Market } from "@/lib/types";
 
 export const runtime = "nodejs";
-export const maxDuration = 900;
+export const maxDuration = 300;
 
 const enc = new TextEncoder();
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 28);
@@ -132,7 +132,7 @@ export async function POST(req: NextRequest) {
 
             const ts = Date.now();
             stage("print", "running", `checking mesh ${meshes}`);
-            const pc = await printCheck(mesh.localPath);
+            const pc = await printCheck(mesh.localPath, mesh.meshUrl);
             const m = matchMarket(c.genre);
             // price at the organic median when we have one, else the model's suggestion
             const price = m?.priceMedian ?? c.suggestedPrice;

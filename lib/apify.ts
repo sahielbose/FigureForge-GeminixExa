@@ -93,7 +93,7 @@ export async function runSupply(genre: string, etsyQuery: string, onLog?: (m: st
   // search what a buyer would actually type, not our descriptive genre label
   const query = /figur|statue|model|toy|sculpt/i.test(etsyQuery) ? etsyQuery : `${etsyQuery} figurine`;
   const ck = keyFor("apify", { query, v: 4 });
-  const hit = readCache<Market>(ck);
+  const hit = await readCache<Market>(ck);
   if (hit) return hit;
   if (process.env.FF_OFFLINE === "1") return emptyMarket(genre, "error", "offline cache miss");
 
@@ -151,7 +151,7 @@ export async function runSupply(genre: string, etsyQuery: string, onLog?: (m: st
   if (!m.sources.length) return emptyMarket(genre, "timeout", notes.join("; "));
   if (notes.length) { m.status = "partial"; m.note = notes.join("; "); }
 
-  writeCache(ck, m);
+  await writeCache(ck, m);
   onLog?.(`${genre}: ${m.totalListings ?? "?"} listings on Etsy, organic median $${m.priceMedian} (excluded ${m.adsExcluded} ads, ${m.digitalExcluded} digital)`);
   return m;
 }
