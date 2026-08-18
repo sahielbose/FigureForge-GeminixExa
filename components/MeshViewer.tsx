@@ -170,14 +170,26 @@ export default function MeshViewer({
           <span className="text-sm text-red-300">mesh failed to render: {error}</span>
         </div>
       )}
-      {url && loaded && onExpand && (
-        <button
-          onClick={onExpand}
-          title="View fullscreen"
-          className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5 rounded-lg bg-black/60 px-2.5 py-1.5 text-[11px] font-semibold text-white/80 backdrop-blur transition hover:bg-black/80 hover:text-white"
-        >
-          <ExpandIcon /> Fullscreen
-        </button>
+      {url && (
+        <div className="absolute bottom-2.5 left-2.5 flex items-center gap-2">
+          {onExpand && (
+            <button
+              onClick={onExpand}
+              title="View fullscreen"
+              className="flex items-center gap-1.5 rounded-lg bg-black/60 px-2.5 py-1.5 text-[11px] font-semibold text-white/80 backdrop-blur transition hover:bg-black/80 hover:text-white"
+            >
+              <ExpandIcon /> Fullscreen
+            </button>
+          )}
+          <a
+            href={url}
+            download
+            title="Download the .glb to open in your default 3D viewer"
+            className="flex items-center gap-1.5 rounded-lg bg-black/60 px-2.5 py-1.5 text-[11px] font-semibold text-white/80 backdrop-blur transition hover:bg-black/80 hover:text-white"
+          >
+            <DownloadIcon /> Download
+          </a>
+        </div>
       )}
     </div>
   );
@@ -187,6 +199,14 @@ function ExpandIcon() {
   return (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
       <path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M3 16v3a2 2 0 0 0 2 2h3" />
+    </svg>
+  );
+}
+
+function DownloadIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16" />
     </svg>
   );
 }
