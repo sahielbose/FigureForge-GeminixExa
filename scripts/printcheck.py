@@ -26,9 +26,9 @@ def main(path: str) -> dict:
 
     mesh = loaded
     watertight_before = bool(mesh.is_watertight)
-    manifold_before = bool(mesh.is_winding_consistent)
+    method = "none"
 
-    # auto-repair: merge duplicate vertices, drop degenerate faces, fill holes, fix normals
+    # pass 1: merge duplicate vertices, drop degenerate/duplicate faces, fill holes, fix normals
     mesh.merge_vertices()
     mesh.update_faces(mesh.nondegenerate_faces())
     mesh.update_faces(mesh.unique_faces())
@@ -37,7 +37,31 @@ def main(path: str) -> dict:
     repair.fix_inversion(mesh)
     repair.fix_normals(mesh)
     if not mesh.is_watertight:
+        method = "cleanup"
         repair.fill_holes(mesh)
+
+    # pass 2: generated meshes arrive as many disconnected shells. Keep the main body,
+    # discard the print debris, and retry the hole fill on what is left.
+    if not mesh.is_watertight and mesh.body_count > 1:
+        parts = mesh.split(only_watertight=False)
+        if len(parts):
+            main = max(parts, key=lambda p: p.area)
+            if main.faces.shape[0] > mesh.faces.shape[0] * 0.4:
+                mesh = main
+                method = "largest-shell"
+                repair.fill_holes(mesh)
+                repair.fix_normals(mesh)
+
+    # pass 3: still open -> voxel-solidify. This is what a slicer does with a messy mesh:
+    # rasterise to a solid grid and re-surface it, which is watertight by construction.
+    if not mesh.is_watertight:
+        pitch = float(max(mesh.extents)) / 160.0
+        solid = mesh.voxelized(pitch=pitch).fill().marching_cubes
+        solid.merge_vertices()
+        repair.fix_normals(solid)
+        if solid.is_watertight and solid.faces.shape[0] > 0:
+            mesh = solid
+            method = "voxel-solidify"
 
     watertight = bool(mesh.is_watertight)
     manifold = bool(mesh.is_winding_consistent)
@@ -50,7 +74,7 @@ def main(path: str) -> dict:
 
     vol_mm3 = abs(float(mesh.volume))
     if not watertight or vol_mm3 <= 0.0:
-        # non-watertight volume is unreliable -> fall back to convex hull, flagged by watertight=False
+        # open mesh: volume is undefined, so this is an estimate and watertight=False flags it
         vol_mm3 = abs(float(mesh.convex_hull.volume)) * 0.55
 
     volume_cm3 = vol_mm3 / 1000.0
@@ -59,6 +83,7 @@ def main(path: str) -> dict:
         "watertight": watertight,
         "manifold": manifold,
         "repaired": repaired,
+        "repairMethod": method,
         "volumeCm3": round(volume_cm3, 2),
         "grams": round(grams, 2),
         "materialCost": round(grams * COST_PER_GRAM, 2),

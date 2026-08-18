@@ -87,7 +87,7 @@ export default function MeshViewer({ url, status }: { url: string | null; status
   }, [url]);
 
   return (
-    <div ref={host} className="relative h-[260px] w-full overflow-hidden rounded-xl bg-[#0b0d10] ring-1 ring-white/10">
+    <div ref={host} className="relative h-[210px] w-full overflow-hidden rounded-xl bg-[#0b0d10] ring-1 ring-white/10">
       {!url && (
         <div className="absolute inset-0 grid place-items-center">
           <div className="flex flex-col items-center gap-3">

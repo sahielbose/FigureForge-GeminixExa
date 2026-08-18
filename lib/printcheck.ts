@@ -8,7 +8,7 @@ const run = promisify(execFile);
 
 /** Stage 5 - shells out to trimesh. Cached by mesh file so replays are instant. */
 export async function printCheck(localMeshPath: string): Promise<PrintCheck> {
-  const ck = keyFor("print", path.basename(localMeshPath));
+  const ck = keyFor("print", { file: path.basename(localMeshPath), v: 2 });
   const hit = readCache<PrintCheck>(ck);
   if (hit) return hit;
 

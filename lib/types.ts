@@ -45,6 +45,7 @@ export type PrintCheck = {
   watertight: boolean;
   manifold: boolean;
   repaired: boolean;
+  repairMethod?: string;
   volumeCm3: number;
   grams: number;
   materialCost: number;

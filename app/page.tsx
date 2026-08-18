@@ -161,12 +161,13 @@ export default function Home() {
         )}
 
         {/* cards */}
-        <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <div className="mt-6 grid grid-cols-1 gap-5 lg:grid-cols-3">
           {cards.map((c, i) => {
             const p = c.print;
-            const bad = p && (p.error || !p.watertight);
+            const bad = p && (!!p.error || !p.watertight);
+            const fixed = p && !bad && p.repaired;
             return (
-              <article key={i} className="flex flex-col rounded-3xl border border-white/10 bg-white/[0.03] p-6">
+              <article key={i} className="flex flex-col rounded-3xl border border-white/10 bg-white/[0.03] p-5">
                 <div className="relative">
                   <MeshViewer url={c.meshUrl} status={c.meshError ? "failed" : "generating mesh"} />
                   {bad && (
@@ -176,46 +177,51 @@ export default function Home() {
                   )}
                   {p && !bad && (
                     <span className="absolute right-3 top-3 rounded-lg bg-emerald-400 px-3 py-1.5 text-sm font-black text-black">
-                      ✓ PRINTABLE
+                      ✓ PRINTABLE{fixed ? " · REPAIRED" : ""}
+                    </span>
+                  )}
+                  {fixed && p?.repairMethod && p.repairMethod !== "none" && (
+                    <span className="absolute bottom-3 right-3 rounded-md bg-black/70 px-2.5 py-1 font-mono text-[11px] text-white/60">
+                      {p.repairMethod}
                     </span>
                   )}
                 </div>
 
-                <div className="mt-5 flex items-baseline justify-between gap-3">
-                  <h2 className="text-3xl font-black leading-tight">{c.concept.conceptName}</h2>
+                <div className="mt-3 flex items-baseline justify-between gap-3">
+                  <h2 className="text-2xl font-black leading-tight">{c.concept.conceptName}</h2>
                   <div className="shrink-0 text-right">
                     <div className="font-mono text-4xl font-black text-cyan-300">{Math.round(c.concept.opportunityScore)}</div>
                     <div className="text-[11px] uppercase tracking-[0.2em] text-white/35">opportunity</div>
                   </div>
                 </div>
-                <div className="mt-1 text-lg font-semibold uppercase tracking-wide text-white/45">{c.concept.genre}</div>
-                <p className="mt-2 text-base text-white/55">{c.concept.reasoning}</p>
+                <div className="mt-0.5 text-base font-semibold uppercase tracking-wide text-white/45">{c.concept.genre}</div>
+                <p className="mt-1.5 line-clamp-2 text-sm leading-snug text-white/55">{c.concept.reasoning}</p>
 
                 {c.evidence[0] && (
-                  <blockquote className="mt-4 rounded-2xl border-l-4 border-cyan-300 bg-cyan-300/[0.06] px-5 py-4">
-                    <p className="text-lg italic leading-snug text-white/90">“{c.evidence[0].quote}”</p>
-                    <a href={c.evidence[0].url} target="_blank" rel="noreferrer" className="mt-2 block truncate text-sm text-cyan-300 underline underline-offset-4">
+                  <blockquote className="mt-3 rounded-xl border-l-4 border-cyan-300 bg-cyan-300/[0.06] px-4 py-3">
+                    <p className="line-clamp-3 text-base italic leading-snug text-white/90">“{c.evidence[0].quote}”</p>
+                    <a href={c.evidence[0].url} target="_blank" rel="noreferrer" className="mt-1.5 block truncate text-xs text-cyan-300 underline underline-offset-4">
                       {new URL(c.evidence[0].url).hostname}
                     </a>
                   </blockquote>
                 )}
 
-                <div className="mt-5 grid grid-cols-3 gap-3 text-center">
+                <div className="mt-3 grid grid-cols-3 gap-2 text-center">
                   <Stat label="Etsy listings" value={c.market.listingCount != null ? String(c.market.listingCount) : "—"} />
                   <Stat label="median price" value={money(c.market.priceMedian)} />
                   <Stat label="avg rating" value={c.market.avgRating != null ? `${c.market.avgRating}★` : "—"} />
                 </div>
 
-                <div className="mt-3 grid grid-cols-3 gap-3 text-center">
+                <div className="mt-2 grid grid-cols-3 gap-2 text-center">
                   <Stat label="print time" value={p ? `${Math.round(p.printMinutes)}m` : "…"} />
                   <Stat label="filament" value={p ? `${p.grams.toFixed(1)}g` : "…"} />
                   <Stat label="material" value={p ? money(p.materialCost) : "…"} />
                 </div>
 
-                <div className="mt-5 flex items-end justify-between rounded-2xl bg-emerald-400/[0.09] px-5 py-4">
+                <div className="mt-3 flex items-end justify-between rounded-xl bg-emerald-400/[0.09] px-5 py-3">
                   <div>
                     <div className="text-[11px] uppercase tracking-[0.2em] text-white/40">list at</div>
-                    <div className="text-3xl font-black">{money(c.concept.suggestedPrice)}</div>
+                    <div className="text-2xl font-black">{money(c.concept.suggestedPrice)}</div>
                   </div>
                   <div className="text-right">
                     <div className="text-[11px] uppercase tracking-[0.2em] text-white/40">margin</div>
@@ -223,12 +229,12 @@ export default function Home() {
                   </div>
                 </div>
 
-                <div className="mt-5">
+                <div className="mt-3">
                   <div className="text-[11px] uppercase tracking-[0.2em] text-white/35">listing title</div>
-                  <p className="mt-1 text-lg font-semibold leading-snug">{c.concept.listingTitle}</p>
-                  <div className="mt-3 flex flex-wrap gap-2">
+                  <p className="mt-1 line-clamp-2 text-base font-semibold leading-snug">{c.concept.listingTitle}</p>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
                     {c.concept.tags?.map((t) => (
-                      <span key={t} className="rounded-full bg-white/[0.07] px-3 py-1 text-sm text-white/65">{t}</span>
+                      <span key={t} className="rounded-full bg-white/[0.07] px-2.5 py-0.5 text-xs text-white/65">{t}</span>
                     ))}
                   </div>
                 </div>
@@ -252,8 +258,8 @@ export default function Home() {
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-xl bg-white/[0.05] px-2 py-3">
-      <div className="text-2xl font-bold tabular-nums">{value}</div>
+    <div className="rounded-lg bg-white/[0.05] px-2 py-2">
+      <div className="text-xl font-bold tabular-nums">{value}</div>
       <div className="text-[10px] uppercase tracking-[0.16em] text-white/35">{label}</div>
     </div>
   );
