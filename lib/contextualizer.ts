@@ -36,6 +36,7 @@ const EXTRACT_SCHEMA = {
         type: "object",
         properties: {
           name: { type: "string", description: "aesthetic/form label, lowercase, 2-4 words" },
+          etsyQuery: { type: "string", description: "2-4 words a real Etsy BUYER would type to find this, e.g. 'crystal dragon figurine'. Plain shopper language, never academic or abstract." },
           rationale: { type: "string" },
           evidence: {
             type: "array",
@@ -49,7 +50,7 @@ const EXTRACT_SCHEMA = {
             },
           },
         },
-        required: ["name", "rationale", "evidence"],
+        required: ["name", "etsyQuery", "rationale", "evidence"],
       },
     },
     counts: {
@@ -67,7 +68,7 @@ const EXTRACT_SCHEMA = {
 };
 
 type ExtractRaw = {
-  genres: { name: string; rationale: string; evidence: { sourceIndex: number; quote: string }[] }[];
+  genres: { name: string; etsyQuery: string; rationale: string; evidence: { sourceIndex: number; quote: string }[] }[];
   counts: { unmetWant: number; buildLog: number; commerce: number; offTopic: number };
 };
 
@@ -89,7 +90,10 @@ Classify every passage as exactly one of:
 ONLY unmet_want passages may produce evidence. Build logs and product copy are the two most common
 false positives and you must reject them even when they mention the right aesthetic words.
 
-Then cluster the unmet wants into 4-8 aesthetic genres. Every genre needs at least one VERBATIM quote
+Then cluster the unmet wants into 4-8 aesthetic genres. For each genre also give etsyQuery: the short
+phrase an actual SHOPPER would type into Etsy to find that thing. Shopper language, not your genre label -
+"crystal dragon figurine", not "translucent crystalline elemental". This drives the market lookup, and an
+abstract phrase returns a narrow fuzzy match that misrepresents the real market. Every genre needs at least one VERBATIM quote
 copied exactly from a passage, with that passage's index. Never paraphrase a quote. Never invent a URL.`;
 
 function renderPassages(passages: Passage[]): string {
@@ -99,7 +103,7 @@ function renderPassages(passages: Passage[]): string {
 }
 
 export async function extractGenres(h: ExaHarvest): Promise<Extraction> {
-  const { value } = await cached<Extraction>("extract", { c: h.category, n: h.passages.length, v: 2 }, async () => {
+  const { value } = await cached<Extraction>("extract", { c: h.category, n: h.passages.length, v: 3 }, async () => {
     const raw = await geminiJson<ExtractRaw>(
       EXTRACT_SYSTEM,
       `Category the seller wants to enter: "${h.category}"\n\n` +
@@ -131,7 +135,13 @@ export async function extractGenres(h: ExaHarvest): Promise<Extraction> {
         if (evidence.length < 3) evidence.push({ quote: e.quote.trim(), url: p.url, title: p.title });
       }
 
-      if (evidence.length) genres.push({ name: g.name.toLowerCase().trim(), mentions: sources.size, evidence });
+      const q = (g.etsyQuery || g.name).toLowerCase().trim();
+      if (evidence.length) genres.push({
+        name: g.name.toLowerCase().trim(),
+        etsyQuery: containsIp(q).length ? g.name.toLowerCase().trim() : q,
+        mentions: sources.size,
+        evidence,
+      });
     }
 
     genres.sort((a, b) => b.mentions - a.mentions || b.evidence.length - a.evidence.length);

@@ -4,11 +4,15 @@
 
 import { computeEconomics, DEFAULT_COST, type CostConfig } from "./economics";
 
-export const SCORE_VERSION = "score-1.0.0";
+export const SCORE_VERSION = "score-1.1.0";
 
 /** Pinned so historical scores stay reproducible. Never tune these per-run. */
-export const WEIGHTS = { demand: 0.30, margin: 0.30, dispersion: 0.15, entrench: 0.15, supply: 0.10 } as const;
-export const CAPS = { mentions: 12, dispersion: 2.0, reviews: 500 } as const;
+/** v1.1.0 adds `saturation`. The prior version omitted it because Etsy's own search page does not
+ *  expose a result count - but yumitori/etsy-keyword-tool does, cross-corroborated to 0.02% by a
+ *  second independent actor, and it discriminates 27x across real buyer queries (7,209 - 196,419).
+ *  Saturation is the denominator the whole opportunity idea rests on, so it earns real weight. */
+export const WEIGHTS = { demand: 0.25, margin: 0.25, saturation: 0.20, entrench: 0.15, dispersion: 0.10, supply: 0.05 } as const;
+export const CAPS = { mentions: 12, dispersion: 2.0, reviews: 500, saturation: 200_000 } as const;
 const MARGIN_TARGET = 0.35;
 
 /** Scoring compares NICHES, not specific meshes, so the margin term uses one reference unit
@@ -25,6 +29,7 @@ export type Signals = {
   priceMedian: number | null;
   priceP25: number | null;
   priceP75: number | null;
+  totalListings: number | null;  // real competing-listing count for the buyer query
   medianReviews: number | null;  // incumbent entrenchment; omitted entirely when unknown
   distinctShops: number | null;
   sampled: number;
@@ -65,6 +70,10 @@ export function opportunityScore(s: Signals, cfg: CostConfig = DEFAULT_COST): Sc
 
   if (netPctP75 != null) {
     parts.push({ name: "margin", weight: WEIGHTS.margin, value: clamp(netPctP75 / MARGIN_TARGET, 0, 1) });
+  }
+
+  if (s.totalListings != null && s.totalListings >= 0) {
+    parts.push({ name: "saturation", weight: WEIGHTS.saturation, value: 1 - logn(s.totalListings, CAPS.saturation) });
   }
 
   if (s.priceMedian != null && s.priceMedian > 0 && s.priceP25 != null && s.priceP75 != null) {

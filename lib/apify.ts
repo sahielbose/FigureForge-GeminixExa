@@ -89,9 +89,10 @@ function emptyMarket(genre: string, status: Market["status"], note: string): Mar
   };
 }
 
-export async function runSupply(genre: string, onLog?: (m: string) => void): Promise<Market> {
-  const query = `${genre} figurine`;
-  const ck = keyFor("apify", { query, v: 3 });
+export async function runSupply(genre: string, etsyQuery: string, onLog?: (m: string) => void): Promise<Market> {
+  // search what a buyer would actually type, not our descriptive genre label
+  const query = /figur|statue|model|toy|sculpt/i.test(etsyQuery) ? etsyQuery : `${etsyQuery} figurine`;
+  const ck = keyFor("apify", { query, v: 4 });
   const hit = readCache<Market>(ck);
   if (hit) return hit;
   if (process.env.FF_OFFLINE === "1") return emptyMarket(genre, "error", "offline cache miss");

@@ -61,7 +61,7 @@ export async function POST(req: NextRequest) {
         const markets: Market[] = [];
         let landed = 0;
         await Promise.all(candidates.map(async (g) => {
-          const m = await runSupply(g.name, log);
+          const m = await runSupply(g.name, g.etsyQuery, log);
           markets.push(m);
           landed++;
           send({ type: "market", data: m });
@@ -78,6 +78,7 @@ export async function POST(req: NextRequest) {
           const m = markets.find((x) => x.genre === g.name);
           scores.set(g.name, opportunityScore({
             mentions: g.mentions,
+            totalListings: m?.totalListings ?? null,
             priceMedian: m?.priceMedian ?? null,
             priceP25: m?.priceP25 ?? null,
             priceP75: m?.priceP75 ?? null,

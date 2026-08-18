@@ -2,6 +2,10 @@ export type Evidence = { quote: string; url: string; title: string };
 
 export type Genre = {
   name: string;          // aesthetic/form language only
+  /** the short phrase a real buyer would type into Etsy. Long descriptive genre names
+   *  ("paleontological reconstruction realism") are not buyer queries and return narrow
+   *  fuzzy matches, which makes the resulting market data meaningless. */
+  etsyQuery: string;
   mentions: number;      // how many distinct sources used this language
   evidence: Evidence[];  // 1-3 quotes
 };
