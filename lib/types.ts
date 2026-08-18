@@ -75,7 +75,7 @@ export type PrintCheck = {
 
 export type CardResult = {
   concept: Concept;
-  market: Market;
+  market: Market | null;
   evidence: Evidence[];
   scored: import("./score").Scored | null;
   meshUrl: string | null;
