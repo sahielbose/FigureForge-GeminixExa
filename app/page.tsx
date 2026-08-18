@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import MeshViewer from "@/components/MeshViewer";
+import MeshViewer, { MeshViewerModal } from "@/components/MeshViewer";
 import type { CardResult, Genre, Market, PrintCheck } from "@/lib/types";
 import type { Economics } from "@/lib/economics";
 
@@ -31,6 +31,7 @@ export default function Home() {
   const [cards, setCards] = useState<CardResult[]>([]);
   const [logs, setLogs] = useState<string[]>([]);
   const [fatal, setFatal] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<number | null>(null);
   const [clock, setClock] = useState(0);
   const t0 = useRef(0);
 
@@ -171,7 +172,11 @@ export default function Home() {
             return (
               <article key={i} className="flex flex-col rounded-3xl border border-white/10 bg-white/[0.03] p-5">
                 <div className="relative">
-                  <MeshViewer url={c.meshUrl} status={c.meshError ? "failed" : "generating mesh"} />
+                  <MeshViewer
+                    url={c.meshUrl}
+                    status={c.meshError ? "failed" : "generating mesh"}
+                    onExpand={c.meshUrl ? () => setExpanded(i) : undefined}
+                  />
                   {bad && <Badge tone="warn">⚠ NOT WATERTIGHT</Badge>}
                   {p && !bad && <Badge tone="good">✓ PRINTABLE{fixed ? " · REPAIRED" : ""}</Badge>}
                 </div>
@@ -261,6 +266,15 @@ export default function Home() {
           </details>
         )}
       </div>
+
+      {expanded != null && cards[expanded]?.meshUrl && (
+        <MeshViewerModal
+          url={cards[expanded].meshUrl as string}
+          title={cards[expanded].concept.conceptName}
+          subtitle={cards[expanded].concept.genre}
+          onClose={() => setExpanded(null)}
+        />
+      )}
     </main>
   );
 }

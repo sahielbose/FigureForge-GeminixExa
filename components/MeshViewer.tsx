@@ -1,16 +1,29 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
-export default function MeshViewer({ url, status }: { url: string | null; status: string }) {
-  const host = useRef<HTMLDivElement>(null);
+type ViewerOpts = { cameraDistance?: number; autoRotateSpeed?: number };
+
+/** Shared three.js lifecycle: mount a renderer into `containerRef`, load one GLTF, animate,
+ *  resize with the container, tear down on unmount. Used by both the inline card viewer and
+ *  the fullscreen modal so they never drift out of sync. */
+function useGLTFScene(containerRef: RefObject<HTMLDivElement | null>, url: string | null, opts: ViewerOpts = {}) {
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { cameraDistance = 3.4, autoRotateSpeed = 2.4 } = opts;
 
   useEffect(() => {
-    if (!url || !host.current) return;
-    const el = host.current;
+    // Reset the loading UI the instant `url` changes, before the async GLTF fetch below
+    // starts. Safe to set synchronously here: this effect depends only on `url`/camera opts,
+    // never on `loaded`/`error`, so this cannot cascade into another run of itself.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLoaded(false);
+    setError(null);
+    if (!url || !containerRef.current) return;
+    const el = containerRef.current;
     const w = el.clientWidth || 400;
     const h = el.clientHeight || 300;
 
@@ -33,7 +46,7 @@ export default function MeshViewer({ url, status }: { url: string | null; status
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.autoRotate = true;
-    controls.autoRotateSpeed = 2.4;
+    controls.autoRotateSpeed = autoRotateSpeed;
 
     const pivot = new THREE.Group();
     scene.add(pivot);
@@ -51,12 +64,16 @@ export default function MeshViewer({ url, status }: { url: string | null; status
         model.position.sub(center);
         model.scale.setScalar(scale);
         pivot.add(model);
-        camera.position.set(0, 0.6, 3.4);
+        camera.position.set(0, cameraDistance * 0.18, cameraDistance);
         controls.target.set(0, 0, 0);
         controls.update();
+        setLoaded(true);
       },
       undefined,
-      (err) => console.error("GLTF load failed", url, err)
+      (err) => {
+        console.error("GLTF load failed", url, err);
+        setError(err instanceof Error ? err.message : "failed to load mesh");
+      }
     );
 
     let raf = 0;
@@ -82,9 +99,26 @@ export default function MeshViewer({ url, status }: { url: string | null; status
       ro.disconnect();
       controls.dispose();
       renderer.dispose();
-      el.removeChild(renderer.domElement);
+      renderer.forceContextLoss();
+      if (renderer.domElement.parentElement === el) el.removeChild(renderer.domElement);
     };
-  }, [url]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url, cameraDistance, autoRotateSpeed]);
+
+  return { loaded, error };
+}
+
+export default function MeshViewer({
+  url,
+  status,
+  onExpand,
+}: {
+  url: string | null;
+  status: string;
+  onExpand?: () => void;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const { loaded, error } = useGLTFScene(host, url);
 
   return (
     <div ref={host} className="relative h-[210px] w-full overflow-hidden rounded-xl bg-[#0b0d10] ring-1 ring-white/10">
@@ -96,6 +130,101 @@ export default function MeshViewer({ url, status }: { url: string | null; status
           </div>
         </div>
       )}
+      {url && !loaded && !error && (
+        <div className="absolute inset-0 grid place-items-center">
+          <div className="h-10 w-10 animate-spin rounded-full border-2 border-white/15 border-t-cyan-300" />
+        </div>
+      )}
+      {error && (
+        <div className="absolute inset-0 grid place-items-center bg-red-500/10 px-4 text-center">
+          <span className="text-sm text-red-300">mesh failed to render: {error}</span>
+        </div>
+      )}
+      {url && loaded && onExpand && (
+        <button
+          onClick={onExpand}
+          title="View fullscreen"
+          className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5 rounded-lg bg-black/60 px-2.5 py-1.5 text-[11px] font-semibold text-white/80 backdrop-blur transition hover:bg-black/80 hover:text-white"
+        >
+          <ExpandIcon /> Fullscreen
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ExpandIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M3 16v3a2 2 0 0 0 2 2h3" />
+    </svg>
+  );
+}
+
+/** Fullscreen mesh viewer, mounted at the page level. Larger canvas, slower auto-rotate,
+ *  and a real download of the GLB (this is a live server response, not a sandboxed artifact). */
+export function MeshViewerModal({
+  url,
+  title,
+  subtitle,
+  onClose,
+}: {
+  url: string;
+  title: string;
+  subtitle?: string;
+  onClose: () => void;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const { loaded, error } = useGLTFScene(host, url, { cameraDistance: 3.0, autoRotateSpeed: 1.6 });
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-black/90 backdrop-blur-sm" onClick={onClose}>
+      <div className="flex items-center justify-between px-6 py-4" onClick={(e) => e.stopPropagation()}>
+        <div>
+          <div className="text-2xl font-black text-white">{title}</div>
+          {subtitle && <div className="text-sm uppercase tracking-[0.2em] text-white/40">{subtitle}</div>}
+        </div>
+        <div className="flex items-center gap-3">
+          <a
+            href={url}
+            download
+            className="rounded-lg bg-white/10 px-4 py-2 text-sm font-semibold text-white/80 transition hover:bg-white/20 hover:text-white"
+          >
+            Download GLB
+          </a>
+          <button
+            onClick={onClose}
+            className="rounded-lg bg-white/10 px-4 py-2 text-sm font-semibold text-white/80 transition hover:bg-white/20 hover:text-white"
+          >
+            Close ✕
+          </button>
+        </div>
+      </div>
+      <div
+        ref={host}
+        onClick={(e) => e.stopPropagation()}
+        className="relative mx-6 mb-6 flex-1 overflow-hidden rounded-2xl bg-[#0b0d10] ring-1 ring-white/10"
+      >
+        {!loaded && !error && (
+          <div className="absolute inset-0 grid place-items-center">
+            <div className="h-12 w-12 animate-spin rounded-full border-2 border-white/15 border-t-cyan-300" />
+          </div>
+        )}
+        {error && (
+          <div className="absolute inset-0 grid place-items-center bg-red-500/10">
+            <span className="text-base text-red-300">mesh failed to render: {error}</span>
+          </div>
+        )}
+      </div>
+      <p className="px-6 pb-4 text-center text-xs text-white/30">drag to orbit · scroll to zoom · esc to close</p>
     </div>
   );
 }
