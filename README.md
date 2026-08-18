@@ -1,36 +1,44 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# FIGURE FORGE
 
-## Getting Started
+Finds a figurine niche, designs an original for it, and prices it — every stage on a live API.
 
-First, run the development server:
+    npm run dev        # http://localhost:3400
+    npm run prewarm    # warm the disk cache for one demo input
+    npm run demo       # FF_OFFLINE=1 — replays cached inputs, hard-fails on a cache miss
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+## Pipeline
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+| # | Stage | API | What it does |
+|---|-------|-----|--------------|
+| 1 | Demand | Exa (`type: "neural"`) | 4 want-shaped semantic queries, page contents pulled for quotable evidence. Extracts style/form language only; franchises and named characters are stripped by `lib/ip-filter.ts` and logged. |
+| 2 | Supply | Apify `automation-lab/etsy-scraper` | One async actor run per candidate genre, fired in parallel, polled, hard 60s cap with graceful degradation. Returns listing count and price min/median/max. |
+| 3 | Score + Design | gpt-4o | Ranks genres by demand/saturation weighted by median price, then writes 3 original concepts, 3D prompts, listing copy and 8 tags. Strict JSON. |
+| 4 | Generate | fal.ai `hyper3d/rodin` | 3 text-to-3D jobs in parallel, GLBs downloaded to `public/meshes`, rendered with three.js + OrbitControls, auto-rotate. |
+| 5 | Print check | python + trimesh | Watertight/manifold check, hole repair, scale to 75mm tall, volume → grams → cost → print time. Non-watertight meshes get a warning badge. |
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Costs: `grams = volume_cm3 × 1.24 × 0.20`, `cost = grams × $0.025`, `time = grams × 1.8 min`,
+`margin = Etsy median price − material cost` (falls back to the suggested price when a scrape degrades; the card says which).
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Keys
 
-## Learn More
+`.env.local`, gitignored:
 
-To learn more about Next.js, take a look at the following resources:
+    EXA_API_KEY=
+    APIFY_API_TOKEN=
+    THREED_API_KEY=      # fal.ai
+    OPENAI_API_KEY=      # optional, see below
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Stage 3 calls `gpt-4o` directly when `OPENAI_API_KEY` is set. With it empty it reaches the same
+model through fal.ai's `any-llm` gateway using `THREED_API_KEY`. The card footer reports which path ran.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Caching
 
-## Deploy on Vercel
+Every API response is written to `.cache/` keyed by a hash of its input; meshes are keyed by prompt and
+kept in `public/meshes`. A repeat run of a warmed input serves entirely from disk. `FF_OFFLINE=1` turns
+any cache miss into a hard error so a stage demo can never silently reach the network.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Standalone stage tests
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+    npm run test:exa "desk creatures"
+    npm run test:llm "desk creatures"
+    python3 scripts/printcheck.py public/meshes/<file>.glb
