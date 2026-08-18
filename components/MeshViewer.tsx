@@ -51,6 +51,11 @@ function useGLTFScene(containerRef: RefObject<HTMLDivElement | null>, url: strin
     const pivot = new THREE.Group();
     scene.add(pivot);
 
+    const renderOnce = () => {
+      controls.update();
+      renderer.render(scene, camera);
+    };
+
     let disposed = false;
     new GLTFLoader().load(
       url,
@@ -66,7 +71,9 @@ function useGLTFScene(containerRef: RefObject<HTMLDivElement | null>, url: strin
         pivot.add(model);
         camera.position.set(0, cameraDistance * 0.18, cameraDistance);
         controls.target.set(0, 0, 0);
-        controls.update();
+        // Paint immediately rather than waiting for the next scheduled frame - the loop
+        // below can be stalled for a while right after mount (see the rAF note).
+        renderOnce();
         setLoaded(true);
       },
       undefined,
@@ -76,13 +83,32 @@ function useGLTFScene(containerRef: RefObject<HTMLDivElement | null>, url: strin
       }
     );
 
-    let raf = 0;
-    const tick = () => {
-      raf = requestAnimationFrame(tick);
-      controls.update();
-      renderer.render(scene, camera);
+    // requestAnimationFrame is throttled to a near-zero rate by the browser whenever
+    // document.visibilityState !== "visible" - true for a backgrounded tab, but ALSO true
+    // inside embedded preview panes that report as hidden despite being on-screen. An rAF-only
+    // loop can then sit at 0 fps forever and the canvas never receives a first paint. Fall back
+    // to a fixed-rate setTimeout loop whenever the page is not visible, and switch back to rAF
+    // the moment it is, so the viewer self-heals in either environment.
+    let timer = 0;
+    let cancelled = false;
+    const schedule = () => {
+      if (cancelled) return;
+      if (document.visibilityState === "visible") {
+        timer = requestAnimationFrame(tick);
+      } else {
+        timer = window.setTimeout(tick, 100);
+      }
     };
-    tick();
+    const tick = () => {
+      renderOnce();
+      schedule();
+    };
+    schedule();
+
+    const onVisible = () => {
+      if (document.visibilityState === "visible") renderOnce();
+    };
+    document.addEventListener("visibilitychange", onVisible);
 
     const ro = new ResizeObserver(() => {
       const nw = el.clientWidth, nh = el.clientHeight;
@@ -90,12 +116,16 @@ function useGLTFScene(containerRef: RefObject<HTMLDivElement | null>, url: strin
       camera.aspect = nw / nh;
       camera.updateProjectionMatrix();
       renderer.setSize(nw, nh);
+      renderOnce();
     });
     ro.observe(el);
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(raf);
+      cancelled = true;
+      cancelAnimationFrame(timer);
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
       ro.disconnect();
       controls.dispose();
       renderer.dispose();
