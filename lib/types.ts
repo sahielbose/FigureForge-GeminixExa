@@ -16,16 +16,31 @@ export type DemandResult = {
 
 export type Market = {
   genre: string;
-  listingCount: number | null;
+  /** real Etsy market size for the keyword - NOT our scrape sample size */
+  totalListings: number | null;
+  /** price distribution over ORGANIC PHYSICAL listings only (promoted + digital excluded) */
   priceMin: number | null;
+  priceP25: number | null;
   priceMedian: number | null;
+  priceP75: number | null;
   priceMax: number | null;
-  reviewsTotal: number | null;
-  ratedListings: number;
-  avgRating: number | null;
   sampled: number;
-  status: "ok" | "timeout" | "error";
+  adsExcluded: number;
+  digitalExcluded: number;
+  distinctShops: number | null;
+  /** live sales-velocity signals */
+  cartsTotal: number | null;
+  avgCarts: number | null;
+  withCartsPct: number | null;
+  recentSalesPct: number | null;
+  bestsellerPct: number | null;
+  /** incumbent entrenchment */
+  medianShopReviews: number | null;
+  avgShopRating: number | null;
+  adDensityPct: number | null;
+  status: "ok" | "partial" | "timeout" | "error";
   note?: string;
+  sources: string[];
 };
 
 export type Concept = {

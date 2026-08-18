@@ -1,9 +1,22 @@
 import type { Market } from "./types";
 import { keyFor, readCache, writeCache } from "./cache";
 
-const ACTOR = "automation-lab~etsy-scraper";
+/** Stage 2 - Etsy supply. Two actors, run in parallel per genre:
+ *
+ *  yumitori/etsy-keyword-tool     -> real market size (`listings`), incumbent review mass,
+ *                                    cart/sales velocity aggregates. This is the saturation source.
+ *  yumitori/etsy-listings-scraper -> per-listing rows so we can EXCLUDE promoted and digital
+ *                                    listings before taking a median.
+ *
+ *  Excluding ads matters enormously: on "flexi articulated figurine" the promoted median is
+ *  $39.99 against an organic physical median of $8.50. Including them inflated our reported
+ *  median to $14.43 and every margin computed from it. */
+
+const KEYWORD_ACTOR = "yumitori~etsy-keyword-tool";
+const LISTINGS_ACTOR = "yumitori~etsy-listings-scraper";
 const API = "https://api.apify.com/v2";
-const HARD_TIMEOUT_MS = 60_000; // per actor, per spec
+const LISTINGS_TIMEOUT_MS = 60_000;
+const KEYWORD_TIMEOUT_MS = 90_000; // the saturation source is worth a longer leash
 
 function token(): string {
   const t = process.env.APIFY_API_TOKEN;
@@ -11,102 +24,133 @@ function token(): string {
   return t;
 }
 
+type Row = Record<string, unknown>;
+
 function num(v: unknown): number | null {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   if (typeof v === "string") {
-    const m = v.replace(/[, ]/g, "").match(/-?\d+(\.\d+)?/);
+    const m = v.replace(/[$, ]/g, "").match(/-?\d+(\.\d+)?/);
     if (m) return Number(m[0]);
   }
   return null;
 }
 
-type Item = Record<string, unknown>;
+function quantile(sorted: number[], q: number): number {
+  if (!sorted.length) return 0;
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+}
 
-function priceOf(it: Item): number | null {
-  const p = it.price ?? it.priceValue ?? it.currentPrice ?? it.salePrice;
-  if (p && typeof p === "object") {
-    const o = p as Record<string, unknown>;
-    return num(o.amount ?? o.value ?? o.current ?? o.raw);
+const isAd = (r: Row) => Boolean(r.runningAds) || num(r.adSlot) !== null;
+const isDigital = (r: Row) => Boolean(r.isDigital);
+
+/** Run an actor asynchronously, poll, and hard-stop at `capMs`. Never blocks past the cap. */
+async function runActor(actor: string, input: unknown, capMs: number, onLog?: (m: string) => void): Promise<Row[]> {
+  const start = await fetch(`${API}/acts/${actor}/runs?memory=1024`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!start.ok) throw new Error(`apify ${actor} start ${start.status}: ${(await start.text()).slice(0, 200)}`);
+  const { data } = (await start.json()) as { data: { id: string; defaultDatasetId: string } };
+  onLog?.(`${actor} run ${data.id}`);
+
+  const began = Date.now();
+  let status = "READY";
+  while (Date.now() - began < capMs) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const st = await fetch(`${API}/actor-runs/${data.id}`, { headers: { Authorization: `Bearer ${token()}` } });
+    if (!st.ok) continue;
+    status = ((await st.json()) as { data: { status: string } }).data.status;
+    if (["SUCCEEDED", "FAILED", "ABORTED", "TIMED-OUT"].includes(status)) break;
   }
-  return num(p);
+  if (!["SUCCEEDED", "FAILED", "ABORTED", "TIMED-OUT"].includes(status)) {
+    void fetch(`${API}/actor-runs/${data.id}/abort`, { method: "POST", headers: { Authorization: `Bearer ${token()}` } }).catch(() => {});
+    throw new Error(`${actor} exceeded ${Math.round(capMs / 1000)}s cap (status ${status})`);
+  }
+
+  const ds = await fetch(`${API}/datasets/${data.defaultDatasetId}/items?clean=true&limit=100`, {
+    headers: { Authorization: `Bearer ${token()}` },
+  });
+  if (!ds.ok) throw new Error(`${actor} dataset ${ds.status}`);
+  const items = await ds.json();
+  if (!Array.isArray(items)) throw new Error(`${actor} returned ${JSON.stringify(items).slice(0, 160)}`);
+  return items as Row[];
 }
 
-function reviewsOf(it: Item): number | null {
-  return num(it.sellerReviewCount ?? it.reviewsCount ?? it.numReviews ?? it.reviews ?? it.sellerSales ?? it.inCartCount);
-}
-
-function median(xs: number[]): number {
-  const s = [...xs].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-}
-
-function summarize(genre: string, items: Item[]): Market {
-  const prices = items.map(priceOf).filter((p): p is number => p !== null && p > 0 && p < 2000);
-  const reviews = items.map(reviewsOf).filter((r): r is number => r !== null);
-  const ratings = items.map((it) => num(it.rating)).filter((r): r is number => r !== null && r > 0);
+function emptyMarket(genre: string, status: Market["status"], note: string): Market {
   return {
-    genre,
-    listingCount: items.length,
-    priceMin: prices.length ? Math.min(...prices) : null,
-    priceMedian: prices.length ? Number(median(prices).toFixed(2)) : null,
-    priceMax: prices.length ? Math.max(...prices) : null,
-    reviewsTotal: reviews.length ? reviews.reduce((a, b) => a + b, 0) : null,
-    ratedListings: ratings.length,
-    avgRating: ratings.length ? Number((ratings.reduce((a, b) => a + b, 0) / ratings.length).toFixed(2)) : null,
-    sampled: prices.length,
-    status: "ok",
+    genre, totalListings: null, priceMin: null, priceP25: null, priceMedian: null, priceP75: null, priceMax: null,
+    sampled: 0, adsExcluded: 0, digitalExcluded: 0, distinctShops: null, cartsTotal: null, avgCarts: null,
+    withCartsPct: null, recentSalesPct: null, bestsellerPct: null, medianShopReviews: null, avgShopRating: null,
+    adDensityPct: null, status, note, sources: [],
   };
 }
 
-/** Stage 2 - Etsy supply for one genre. Async run + poll, hard 60s cap, graceful degradation. */
 export async function runSupply(genre: string, onLog?: (m: string) => void): Promise<Market> {
   const query = `${genre} figurine`;
-  const ck = keyFor("apify", { query, v: 1 });
+  const ck = keyFor("apify", { query, v: 3 });
   const hit = readCache<Market>(ck);
   if (hit) return hit;
-  if (process.env.FF_OFFLINE === "1") {
-    return { genre, listingCount: null, priceMin: null, priceMedian: null, priceMax: null, reviewsTotal: null, ratedListings: 0, avgRating: null, sampled: 0, status: "error", note: "offline cache miss" };
+  if (process.env.FF_OFFLINE === "1") return emptyMarket(genre, "error", "offline cache miss");
+
+  const [kw, listings] = await Promise.allSettled([
+    runActor(KEYWORD_ACTOR, { seeds: [query], depth: 1, maxKeywords: 5 }, KEYWORD_TIMEOUT_MS, onLog),
+    runActor(LISTINGS_ACTOR, { queries: [query], maxPages: 1, maxResults: 48, includeAds: true }, LISTINGS_TIMEOUT_MS, onLog),
+  ]);
+
+  const m = emptyMarket(genre, "ok", "");
+  const notes: string[] = [];
+
+  if (kw.status === "fulfilled" && kw.value.length) {
+    const k = kw.value[0];
+    m.totalListings = num(k.listings);
+    m.medianShopReviews = num(k.median_shop_reviews);
+    m.avgShopRating = num(k.avg_shop_rating);
+    m.avgCarts = num(k.avg_carts);
+    m.cartsTotal = num(k.carts_total);
+    m.withCartsPct = num(k.with_carts_pct);
+    m.recentSalesPct = num(k.recent_sales_pct);
+    m.bestsellerPct = num(k.bestseller_pct);
+    m.adDensityPct = num(k.ad_density_pct);
+    m.sources.push(KEYWORD_ACTOR);
+  } else {
+    notes.push(`keyword-tool: ${kw.status === "rejected" ? (kw.reason as Error).message : "no rows"}`);
   }
 
-  const started = Date.now();
-  try {
-    const startRes = await fetch(`${API}/acts/${ACTOR}/runs?timeout=90&memory=1024`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ searchQuery: query, maxItems: 40, sort: "most_relevant", currency: "USD", excludeDigitalDownloads: true, enrichListingDetails: true }),
-    });
-    if (!startRes.ok) throw new Error(`apify start ${startRes.status}: ${(await startRes.text()).slice(0, 200)}`);
-    const { data } = (await startRes.json()) as { data: { id: string; defaultDatasetId: string } };
-    onLog?.(`apify run ${data.id} for "${query}"`);
+  if (listings.status === "fulfilled" && listings.value.length) {
+    const rows = listings.value;
+    const ads = rows.filter(isAd);
+    const digital = rows.filter((r) => !isAd(r) && isDigital(r));
+    const organic = rows.filter((r) => !isAd(r) && !isDigital(r));
+    const prices = organic.map((r) => num(r.price)).filter((p): p is number => p !== null && p > 0 && p < 2000).sort((a, b) => a - b);
 
-    let status = "READY";
-    while (Date.now() - started < HARD_TIMEOUT_MS) {
-      await new Promise((r) => setTimeout(r, 3000));
-      const st = await fetch(`${API}/actor-runs/${data.id}`, { headers: { Authorization: `Bearer ${token()}` } });
-      const sj = (await st.json()) as { data: { status: string } };
-      status = sj.data.status;
-      if (["SUCCEEDED", "FAILED", "ABORTED", "TIMED-OUT"].includes(status)) break;
+    m.adsExcluded = ads.length;
+    m.digitalExcluded = digital.length;
+    m.sampled = prices.length;
+    if (prices.length) {
+      m.priceMin = prices[0];
+      m.priceP25 = Number(quantile(prices, 0.25).toFixed(2));
+      m.priceMedian = Number(quantile(prices, 0.5).toFixed(2));
+      m.priceP75 = Number(quantile(prices, 0.75).toFixed(2));
+      m.priceMax = prices[prices.length - 1];
     }
-
-    const ds = await fetch(`${API}/datasets/${data.defaultDatasetId}/items?clean=true&limit=60`, {
-      headers: { Authorization: `Bearer ${token()}` },
-    });
-    const items = ds.ok ? ((await ds.json()) as Item[]) : [];
-
-    if (!["SUCCEEDED"].includes(status) && items.length === 0) {
-      // hard timeout with nothing scraped: degrade, never block the UI
-      void fetch(`${API}/actor-runs/${data.id}/abort`, { method: "POST", headers: { Authorization: `Bearer ${token()}` } }).catch(() => {});
-      const degraded: Market = { genre, listingCount: null, priceMin: null, priceMedian: null, priceMax: null, reviewsTotal: null, ratedListings: 0, avgRating: null, sampled: 0, status: "timeout", note: `actor ${status} after ${Math.round((Date.now() - started) / 1000)}s` };
-      return degraded;
+    m.distinctShops = new Set(organic.map((r) => String(r.shopId ?? r.shopName ?? ""))).size || null;
+    if (m.cartsTotal === null) {
+      const carts = organic.map((r) => num(r.inCartCount)).filter((c): c is number => c !== null);
+      if (carts.length) m.cartsTotal = carts.reduce((a, b) => a + b, 0);
     }
-
-    const out = summarize(genre, items);
-    if (status !== "SUCCEEDED") out.note = `partial (${status})`;
-    writeCache(ck, out);
-    onLog?.(`apify ${genre}: ${out.listingCount} listings, median $${out.priceMedian}`);
-    return out;
-  } catch (e) {
-    return { genre, listingCount: null, priceMin: null, priceMedian: null, priceMax: null, reviewsTotal: null, ratedListings: 0, avgRating: null, sampled: 0, status: "error", note: (e as Error).message };
+    m.sources.push(LISTINGS_ACTOR);
+  } else {
+    notes.push(`listings: ${listings.status === "rejected" ? (listings.reason as Error).message : "no rows"}`);
   }
+
+  if (!m.sources.length) return emptyMarket(genre, "timeout", notes.join("; "));
+  if (notes.length) { m.status = "partial"; m.note = notes.join("; "); }
+
+  writeCache(ck, m);
+  onLog?.(`${genre}: ${m.totalListings ?? "?"} listings on Etsy, organic median $${m.priceMedian} (excluded ${m.adsExcluded} ads, ${m.digitalExcluded} digital)`);
+  return m;
 }
