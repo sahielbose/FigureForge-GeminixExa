@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import MeshViewer from "@/components/MeshViewer";
 import type { CardResult, Genre, Market, PrintCheck } from "@/lib/types";
 import type { Economics } from "@/lib/economics";
-import type { Scored } from "@/lib/score";
 
 type StageState = { status: string; detail?: string; ms?: number };
 
