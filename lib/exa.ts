@@ -1,167 +1,105 @@
-import type { DemandResult, Evidence, Genre } from "./types";
 import { cached } from "./cache";
-import { containsIp, isCleanStyle } from "./ip-filter";
+import { containsIp } from "./ip-filter";
+
+/** Stage 1a - raw semantic retrieval. This module only FETCHES; judging which passages are
+ *  genuine unmet wants is Gemini's job (lib/contextualizer.ts).
+ *
+ *  Why: a single "perfect" query does not generalise. Measured hit rate for a hand-tuned
+ *  want-shaped query was 15/15 on action figures but 3/30 on two unrelated categories.
+ *  The dominant off-target class is not commerce - it is DIY build logs ("look what I made")
+ *  and category drift on polysemous nouns. No query shape filters those out, so we retrieve
+ *  broadly across several shapes and classify afterwards. */
 
 const EXA = "https://api.exa.ai/search";
 
-/** Style/form vocabulary. Genres are aesthetics and silhouettes, never characters. */
-const STYLE_LEXICON: Record<string, string[]> = {
-  "flexi articulated": ["flexi", "articulated", "poseable", "ball joint", "jointed", "print-in-place", "print in place"],
-  "chunky blob": ["chunky", "blobby", "blob", "squishy", "roly poly", "round and fat", "chonky", "pudgy"],
-  cottagecore: ["cottagecore", "cottage core", "mushroom", "toadstool", "forest witch", "fairy garden", "whimsical woodland"],
-  "kaiju silhouette": ["kaiju", "monster silhouette", "giant monster", "reptilian monster", "creature feature"],
-  "low-poly geometric": ["low poly", "low-poly", "faceted", "geometric", "polygonal", "crystalline"],
-  "dark academia gothic": ["gothic", "dark academia", "victorian", "occult", "macabre", "memento mori"],
-  "kawaii chibi": ["kawaii", "chibi", "cute mini", "super deformed", "big head small body"],
-  "brutalist minimal": ["brutalist", "minimalist", "monolithic", "abstract form", "sculptural block"],
-  "cyberpunk mech": ["mech", "cyberpunk", "mecha", "robot suit", "exosuit", "cyber"],
-  "cursed goblincore": ["goblincore", "cursed", "weird little guy", "gremlin", "goblin", "unhinged"],
-  "botanical hybrid": ["plant hybrid", "succulent", "botanical", "flora creature", "moss", "leafy"],
-  "deep sea creature": ["deep sea", "anglerfish", "cephalopod", "octopus", "tentacle", "abyssal", "jellyfish"],
-  "skeletal anatomical": ["skeleton", "skeletal", "anatomical", "bone", "ribcage", "skull"],
-  "art deco streamline": ["art deco", "streamline", "deco", "art nouveau"],
-  "wobbly handmade ceramic": ["handmade look", "ceramic", "clay look", "wobbly", "lumpy", "hand sculpted"],
-  "steampunk clockwork": ["steampunk", "clockwork", "gears", "brass", "cog"],
-  "translucent resin glow": ["translucent", "glow in the dark", "resin", "see through", "frosted"],
-  "desk gremlin ergonomic": ["desk toy", "desk buddy", "fidget", "paperweight", "pen holder", "cable holder"],
+const COMMUNITY_DOMAINS = [
+  "reddit.com", "printables.com", "makerworld.com", "thingiverse.com", "cults3d.com",
+  "forum.prusa3d.com", "forum.bambulab.com", "boardgamegeek.com", "rpg.net", "discourse.shapr3d.com",
+];
+const SHOP_DOMAINS = ["etsy.com", "amazon.com", "aliexpress.com", "ebay.com", "temu.com", "walmart.com", "shopify.com"];
+
+export type Passage = { url: string; title: string; text: string; query: string; domain: string };
+
+export type ExaHarvest = {
+  category: string;
+  queries: string[];
+  passages: Passage[];
+  fetched: number;
+  droppedCommerce: number;
+  droppedIp: string[];
 };
 
-const COMMERCE_MARKERS = ["add to cart", "add to basket", "subtotal", "proceed to checkout", "buy now"];
+const CART_MARKERS = ["add to cart", "add to basket", "proceed to checkout", "subtotal", "buy it now"];
 
-/** sentences that read like an unmet want are the money shot - rank them first */
-const WANT_SIGNALS = ["i wish", "wish someone", "can't find", "cant find", "nobody", "no one makes", "no one sells",
-  "looking for", "would love", "why does no", "doesn't exist", "does not exist", "someone should make",
-  "i want a", "i'd buy", "id buy", "searched everywhere", "impossible to find", "never seen anyone"];
-
-const escapeRe = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const hasTerm = (haystack: string, term: string) => new RegExp(`\\b${escapeRe(term)}\\b`, "i").test(haystack);
-
-function wantScore(s: string): number {
-  const l = s.toLowerCase();
-  return WANT_SIGNALS.reduce((n, w) => n + (l.includes(w) ? 1 : 0), 0);
-}
-
-type ExaResult = { url: string; title?: string; text?: string };
-
-function buildQueries(category: string): string[] {
+function buildQueries(category: string): { q: string; include?: string[]; exclude?: string[] }[] {
   const c = category.trim();
   return [
-    `I wish someone made a ${c} figurine like this but nobody sells one`,
-    `looking for a ${c} figurine but can't find one anywhere, describing the style I want`,
-    `nobody makes a ${c} figure in this style, here's what it should look like`,
-    `3d printing community discussion: the ${c} figurine style everyone wants and no one prints`,
+    { q: `wishlist thread where collectors describe the ${c} figurine style they wish existed but cannot buy anywhere`, exclude: SHOP_DOMAINS },
+    { q: `I wish someone made a ${c} figurine like this, I have searched everywhere and nobody sells one`, include: COMMUNITY_DOMAINS },
+    { q: `why does nobody sell ${c} figurines in this style, there is a gap in the market`, include: COMMUNITY_DOMAINS },
+    { q: `discussion of what is missing from ${c} figurines currently available, what people want instead`, exclude: SHOP_DOMAINS },
+    { q: `${c} figurine aesthetic and silhouette people keep asking for that no maker has printed`, exclude: SHOP_DOMAINS },
   ];
 }
 
-async function exaSearch(query: string, includeDomains?: string[]): Promise<ExaResult[]> {
+async function exaSearch(query: string, include?: string[], exclude?: string[]): Promise<{ url: string; title?: string; text?: string }[]> {
   const key = process.env.EXA_API_KEY;
   if (!key) throw new Error("EXA_API_KEY missing from .env.local");
   const body: Record<string, unknown> = {
     query,
-    type: "neural", // semantic, explicitly not keyword
+    type: "neural",
     numResults: 12,
-    contents: { text: { maxCharacters: 3000 } },
+    contents: { text: { maxCharacters: 4000 } },
   };
-  if (includeDomains) body.includeDomains = includeDomains;
+  if (include) body.includeDomains = include;
+  else if (exclude) body.excludeDomains = exclude;
+
   const res = await fetch(EXA, {
     method: "POST",
     headers: { "x-api-key": key, "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`Exa ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  const json = (await res.json()) as { results?: ExaResult[] };
-  return json.results ?? [];
+  return ((await res.json()) as { results?: { url: string; title?: string; text?: string }[] }).results ?? [];
 }
 
-function sentences(text: string): string[] {
-  return text
-    .replace(/\s+/g, " ")
-    .split(/(?<=[.!?])\s+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 40 && s.length < 320);
-}
+export async function harvest(category: string): Promise<ExaHarvest> {
+  const specs = buildQueries(category);
 
-/** Modifier mining: words describing a figurine, used when the fixed lexicon is thin. */
-function mineModifiers(text: string): string[] {
-  const out: string[] = [];
-  const re = /\b((?:[a-z][a-z-]{3,}\s+){1,2})(?:figurine|figure|miniature|statuette|sculpt)\b/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text.toLowerCase())) !== null) {
-    const phrase = m[1].trim();
-    if (/^(of|the|a|an|this|that|my|your|it|is|was|and|for|with|some|any|first|second|custom|resin|printed|3d)\b/.test(phrase)) continue;
-    if (phrase.split(/\s+/).some((w) => STOP.has(w))) continue;
-    out.push(phrase);
-  }
-  return out;
-}
-const STOP = new Set(["that", "this", "there", "their", "which", "would", "could", "about", "other", "these", "those", "were", "have", "from", "into", "just", "like", "your", "when", "what", "been", "more", "very", "than", "them", "they", "with", "make", "made", "want", "wish"]);
+  const { value: batches } = await cached("exa", { category, v: 5 }, async () =>
+    Promise.all(specs.map((s) => exaSearch(s.q, s.include, s.exclude)))
+  );
 
-export async function runDemand(category: string): Promise<DemandResult> {
-  const queries = buildQueries(category);
-  const filtered: string[] = [];
-  const perGenre = new Map<string, { evidence: Evidence[]; sources: Set<string> }>();
-  let scanned = 0;
+  const passages: Passage[] = [];
+  const droppedIp: string[] = [];
+  const seen = new Set<string>();
+  let fetched = 0;
+  let droppedCommerce = 0;
 
-  const { value: batches } = await cached("exa", { category, v: 3 }, async () => {
-    const communityDomains = ["reddit.com", "printables.com", "makerworld.com", "thingiverse.com", "forum.prusa3d.com", "3dprintingforum.com"];
-    const runs = await Promise.all([
-      exaSearch(queries[0]),
-      exaSearch(queries[1], communityDomains),
-      exaSearch(queries[2], communityDomains),
-      exaSearch(queries[3]),
-    ]);
-    return runs;
+  batches.forEach((results, i) => {
+    for (const r of results) {
+      fetched++;
+      const text = (r.text ?? "").replace(/\s+/g, " ").trim();
+      if (text.length < 200) continue;
+      if (CART_MARKERS.some((m) => text.toLowerCase().includes(m))) { droppedCommerce++; continue; }
+      if (seen.has(r.url)) continue;
+      seen.add(r.url);
+
+      const ip = containsIp(text);
+      let domain = r.url;
+      try { domain = new URL(r.url).hostname; } catch { /* keep raw */ }
+      if (ip.length) droppedIp.push(...ip.map((h) => `${h} @ ${domain}`));
+
+      passages.push({ url: r.url, title: r.title ?? domain, text: text.slice(0, 3500), query: specs[i].q, domain });
+    }
   });
 
-  for (const results of batches) {
-    for (const r of results) {
-      const text = r.text ?? "";
-      if (!text) continue;
-      const lowered = text.toLowerCase();
-      if (COMMERCE_MARKERS.some((m) => lowered.includes(m))) continue; // storefront, not a stated want
-      scanned++;
-
-      const ipHits = containsIp(text);
-      if (ipHits.length) filtered.push(...ipHits.map((h) => `${h} @ ${new URL(r.url).hostname}`));
-
-      const sents = sentences(text)
-        .filter((s) => containsIp(s).length === 0)
-        .sort((a, b) => wantScore(b) - wantScore(a));
-
-      for (const [genre, terms] of Object.entries(STYLE_LEXICON)) {
-        const hitSentence = sents.find((s) => terms.some((t) => hasTerm(s, t)));
-        if (!hitSentence) continue;
-        if (!perGenre.has(genre)) perGenre.set(genre, { evidence: [], sources: new Set() });
-        const bucket = perGenre.get(genre)!;
-        if (bucket.sources.has(r.url)) continue;
-        bucket.sources.add(r.url);
-        if (bucket.evidence.length < 3) {
-          bucket.evidence.push({ quote: hitSentence, url: r.url, title: r.title ?? new URL(r.url).hostname });
-        }
-      }
-
-      for (const phrase of mineModifiers(text)) {
-        if (!isCleanStyle(phrase)) {
-          filtered.push(`${phrase} @ ${new URL(r.url).hostname}`);
-          continue;
-        }
-        const known = Object.keys(STYLE_LEXICON).some((g) => g.includes(phrase.split(" ")[0]));
-        if (known) continue;
-        if (!perGenre.has(phrase)) perGenre.set(phrase, { evidence: [], sources: new Set() });
-        const bucket = perGenre.get(phrase)!;
-        if (bucket.sources.has(r.url)) continue;
-        bucket.sources.add(r.url);
-        const s = sents.find((x) => hasTerm(x, phrase));
-        if (s && bucket.evidence.length < 3) bucket.evidence.push({ quote: s, url: r.url, title: r.title ?? new URL(r.url).hostname });
-      }
-    }
-  }
-
-  const genres: Genre[] = Array.from(perGenre.entries())
-    .map(([name, v]) => ({ name, mentions: v.sources.size, evidence: v.evidence }))
-    .filter((g) => g.evidence.length > 0)
-    .sort((a, b) => b.mentions - a.mentions || b.evidence.length - a.evidence.length)
-    .slice(0, 8);
-
-  return { query: category, genres, filtered: Array.from(new Set(filtered)).slice(0, 40), sourcesScanned: scanned, queries };
+  return {
+    category,
+    queries: specs.map((s) => s.q),
+    passages,
+    fetched,
+    droppedCommerce,
+    droppedIp: Array.from(new Set(droppedIp)),
+  };
 }
