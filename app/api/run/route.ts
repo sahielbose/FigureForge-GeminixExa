@@ -1,26 +1,19 @@
 import { NextRequest } from "next/server";
-import { runDemand } from "@/lib/exa";
+import { harvest } from "@/lib/exa";
+import { extractGenres, contextualize } from "@/lib/contextualizer";
 import { runSupply } from "@/lib/apify";
-import { runScoreAndDesign } from "@/lib/llm";
-import { generateMesh } from "@/lib/fal3d";
+import { opportunityScore, REFERENCE_PRINT, type Scored } from "@/lib/score";
+import { computeEconomics, DEFAULT_COST } from "@/lib/economics";
+import { generateMesh } from "@/lib/hunyuan";
 import { printCheck } from "@/lib/printcheck";
 import type { Market } from "@/lib/types";
 
 export const runtime = "nodejs";
-export const maxDuration = 800;
+export const maxDuration = 900;
 
 const enc = new TextEncoder();
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-
-/** gpt-4o sometimes rewords a genre label; never let that blank out the evidence quote. */
-function matchGenre<T extends { name: string }>(genres: T[], label: string): T | undefined {
-  const exact = genres.find((g) => g.name === label) ?? genres.find((g) => norm(g.name) === norm(label));
-  if (exact) return exact;
-  const words = label.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
-  return genres.find((g) => words.some((w) => g.name.toLowerCase().includes(w)));
-}
-
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 28);
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 
 export async function POST(req: NextRequest) {
   const { category } = (await req.json()) as { category: string };
@@ -31,93 +24,126 @@ export async function POST(req: NextRequest) {
       let closed = false;
       const send = (obj: unknown) => {
         if (closed) return;
-        controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
+        try { controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`)); } catch { /* stream gone */ }
       };
-      // keepalive: long stages (mesh generation) leave minutes of silence, which browsers
-      // treat as an idle connection and suspend. A comment frame every 2s keeps it hot.
+      // long silent stages (mesh generation ran 188s once) look like an idle connection
+      // to the browser, which then suspends the fetch. A comment frame keeps it hot.
       const heartbeat = setInterval(() => {
         if (closed) return;
         try { controller.enqueue(enc.encode(`: ping ${Date.now() - t0}\n\n`)); } catch { /* stream gone */ }
       }, 2000);
+
       const log = (msg: string) => send({ type: "log", msg, t: Date.now() - t0 });
       const stage = (id: string, status: string, detail?: string, ms?: number) =>
         send({ type: "stage", stage: id, status, detail, ms: ms ?? Date.now() - t0 });
 
       try {
-        // ---------- Stage 1: DEMAND (Exa) ----------
-        const s1 = Date.now();
-        stage("demand", "running", "semantic search for unmet figurine wants");
-        const demand = await runDemand(category);
-        stage("demand", "done", `${demand.genres.length} genres from ${demand.sourcesScanned} sources`, Date.now() - s1);
-        send({ type: "demand", data: demand });
-        if (demand.filtered.length) log(`IP filter stripped: ${demand.filtered.slice(0, 8).join(", ")}${demand.filtered.length > 8 ? ` +${demand.filtered.length - 8} more` : ""}`);
-        if (!demand.genres.length) throw new Error("Exa returned no usable style evidence for that category");
+        // ---------- 1. DEMAND (Exa) ----------
+        let t = Date.now();
+        stage("demand", "running", "5 semantic queries for unmet wants");
+        const h = await harvest(category);
+        stage("demand", "done", `${h.passages.length} passages from ${h.fetched} results`, Date.now() - t);
+        send({ type: "harvest", data: { fetched: h.fetched, passages: h.passages.length, droppedCommerce: h.droppedCommerce, droppedIp: h.droppedIp, queries: h.queries } });
+        if (!h.passages.length) throw new Error("Exa returned no usable passages for that category");
 
-        // ---------- Stage 2: SUPPLY (Apify, async parallel, partials as they land) ----------
-        const s2 = Date.now();
-        const candidates = demand.genres.slice(0, 5);
-        stage("supply", "running", `${candidates.length} Etsy scrapes in parallel`);
+        // ---------- 2. EXTRACT (Gemini classifies want vs build-log vs commerce) ----------
+        t = Date.now();
+        stage("extract", "running", "Gemini separating real wants from build logs");
+        const ex = await extractGenres(h);
+        stage("extract", "done", `${ex.genres.length} genres · ${ex.counts.unmetWant} real wants, ${ex.counts.buildLog} build logs rejected`, Date.now() - t);
+        send({ type: "extract", data: { genres: ex.genres, counts: ex.counts, droppedQuotes: ex.droppedQuotes } });
+        if (!ex.genres.length) throw new Error("No genuine unmet-want evidence survived classification");
+
+        // ---------- 3. SUPPLY (Apify, parallel, partials as they land) ----------
+        t = Date.now();
+        const candidates = ex.genres.slice(0, 5);
+        stage("supply", "running", `${candidates.length} genres · 2 Etsy actors each`);
         const markets: Market[] = [];
         let landed = 0;
-        await Promise.all(
-          candidates.map(async (g) => {
-            const m = await runSupply(g.name, log);
-            markets.push(m);
-            landed++;
-            send({ type: "market", data: m });
-            stage("supply", "running", `${landed}/${candidates.length} markets in`);
-          })
-        );
-        const okCount = markets.filter((m) => m.status === "ok").length;
-        stage("supply", "done", `${okCount}/${markets.length} scrapes returned data`, Date.now() - s2);
+        await Promise.all(candidates.map(async (g) => {
+          const m = await runSupply(g.name, log);
+          markets.push(m);
+          landed++;
+          send({ type: "market", data: m });
+          stage("supply", "running", `${landed}/${candidates.length} markets in`);
+        }));
+        const ok = markets.filter((m) => m.status === "ok" || m.status === "partial").length;
+        stage("supply", "done", `${ok}/${markets.length} markets · ads + digital excluded`, Date.now() - t);
 
-        // ---------- Stage 3: SCORE + DESIGN (OpenAI gpt-4o) ----------
-        const s3 = Date.now();
-        stage("design", "running", "gpt-4o scoring opportunity + designing originals");
-        const design = await runScoreAndDesign(category, demand, markets);
-        const concepts = (design.concepts ?? []).slice(0, 3);
-        if (!concepts.length) throw new Error("gpt-4o returned no concepts");
-        stage("design", "done", `${concepts.length} original concepts ranked`, Date.now() - s3);
+        // ---------- 4. SCORE (deterministic, in code) ----------
+        t = Date.now();
+        stage("score", "running", "deterministic opportunity scoring");
+        const scores = new Map<string, Scored>();
+        for (const g of candidates) {
+          const m = markets.find((x) => x.genre === g.name);
+          scores.set(g.name, opportunityScore({
+            mentions: g.mentions,
+            priceMedian: m?.priceMedian ?? null,
+            priceP25: m?.priceP25 ?? null,
+            priceP75: m?.priceP75 ?? null,
+            medianReviews: m?.medianShopReviews ?? null,
+            distinctShops: m?.distinctShops ?? null,
+            sampled: m?.sampled ?? 0,
+            grams: REFERENCE_PRINT.grams,
+            printMinutes: REFERENCE_PRINT.printMinutes,
+          }));
+        }
+        const gated = [...scores.values()].filter((s) => s.gate).length;
+        stage("score", "done", `${scores.size} scored${gated ? `, ${gated} gated on margin` : ""}`, Date.now() - t);
+        send({ type: "scores", data: Array.from(scores.entries()).map(([genre, s]) => ({ genre, ...s })) });
+
+        // ---------- 5. DESIGN (Gemini contextualises everything -> Hunyuan prompts) ----------
+        t = Date.now();
+        stage("design", "running", "Gemini condensing research into concepts");
+        const design = await contextualize(category, candidates, markets, scores, 3);
+        const concepts = design.concepts.slice(0, 3);
+        if (!concepts.length) throw new Error("Gemini returned no concepts");
+        stage("design", "done", `${concepts.length} original concepts`, Date.now() - t);
+
+        const matchMarket = (label: string) =>
+          markets.find((m) => m.genre === label) ?? markets.find((m) => norm(m.genre) === norm(label));
+        const matchGenre = (label: string) =>
+          candidates.find((g) => g.name === label) ?? candidates.find((g) => norm(g.name) === norm(label));
+
         send({
           type: "concepts",
+          brief: design.brief,
           data: concepts.map((c) => ({
             concept: c,
-            market: markets.find((m) => m.genre === c.genre) ?? markets.find((m) => norm(m.genre) === norm(c.genre)) ?? { genre: c.genre, listingCount: null, priceMin: null, priceMedian: null, priceMax: null, reviewsTotal: null, ratedListings: 0, avgRating: null, sampled: 0, status: "error" },
-            evidence: matchGenre(demand.genres, c.genre)?.evidence ?? [],
+            market: matchMarket(c.genre) ?? null,
+            evidence: matchGenre(c.genre)?.evidence ?? [],
+            scored: scores.get(matchGenre(c.genre)?.name ?? c.genre) ?? null,
           })),
-          ranked: design.ranked ?? [],
         });
 
-        // ---------- Stage 4 + 5: GENERATE (fal.ai) then PRINT CHECK (trimesh), per card ----------
-        const s4 = Date.now();
-        stage("generate", "running", "3 text-to-3D jobs in parallel");
+        // ---------- 6 + 7. GENERATE (Hunyuan) then PRINT CHECK (trimesh + economics) ----------
+        t = Date.now();
+        stage("generate", "running", "flux -> Hunyuan3D, 3 in parallel");
         stage("print", "queued", "waiting on meshes");
-        let meshesDone = 0;
-        let printsDone = 0;
+        let meshes = 0, prints = 0;
 
-        await Promise.all(
-          concepts.map(async (c, i) => {
-            try {
-              const mesh = await generateMesh(c.threeDPrompt, slug(c.conceptName || c.genre), log);
-              meshesDone++;
-              send({ type: "mesh", index: i, meshUrl: mesh.meshUrl, cached: mesh.cached });
-              stage("generate", meshesDone === concepts.length ? "done" : "running", `${meshesDone}/${concepts.length} meshes`, Date.now() - s4);
+        await Promise.all(concepts.map(async (c, i) => {
+          try {
+            const mesh = await generateMesh(c.hunyuanPrompt, slug(c.conceptName || c.genre), log);
+            meshes++;
+            send({ type: "mesh", index: i, meshUrl: mesh.meshUrl, conceptImageUrl: mesh.conceptImageUrl, cached: mesh.cached });
+            stage("generate", meshes === concepts.length ? "done" : "running", `${meshes}/${concepts.length} meshes`, Date.now() - t);
 
-              const s5 = Date.now();
-              stage("print", "running", `checking mesh ${meshesDone}`);
-              const pc = await printCheck(mesh.localPath);
-              printsDone++;
-              const market = markets.find((m) => m.genre === c.genre) ?? markets.find((m) => norm(m.genre) === norm(c.genre));
-              const basis = market?.priceMedian ?? c.suggestedPrice ?? null;
-              const margin = basis !== null && !pc.error ? Number((basis - pc.materialCost).toFixed(2)) : null;
-              send({ type: "print", index: i, print: pc, margin, marginBasis: market?.priceMedian != null ? "etsy median" : "suggested price" });
-              stage("print", printsDone === concepts.length ? "done" : "running", `${printsDone}/${concepts.length} checked`, Date.now() - s5);
-            } catch (e) {
-              send({ type: "mesh_error", index: i, error: (e as Error).message });
-              stage("generate", "error", (e as Error).message);
-            }
-          })
-        );
+            const ts = Date.now();
+            stage("print", "running", `checking mesh ${meshes}`);
+            const pc = await printCheck(mesh.localPath);
+            const m = matchMarket(c.genre);
+            // price at the organic median when we have one, else the model's suggestion
+            const price = m?.priceMedian ?? c.suggestedPrice;
+            const econ = pc.error ? null : computeEconomics(price, pc.grams, pc.printMinutes, DEFAULT_COST);
+            prints++;
+            send({ type: "print", index: i, print: pc, economics: econ, priceBasis: m?.priceMedian != null ? "etsy organic median" : "suggested" });
+            stage("print", prints === concepts.length ? "done" : "running", `${prints}/${concepts.length} costed`, Date.now() - ts);
+          } catch (e) {
+            send({ type: "mesh_error", index: i, error: (e as Error).message });
+            stage("generate", "error", (e as Error).message);
+          }
+        }));
 
         send({ type: "done", elapsed: Date.now() - t0 });
       } catch (e) {

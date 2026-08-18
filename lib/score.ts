@@ -11,6 +11,11 @@ export const WEIGHTS = { demand: 0.30, margin: 0.30, dispersion: 0.15, entrench:
 export const CAPS = { mentions: 12, dispersion: 2.0, reviews: 500 } as const;
 const MARGIN_TARGET = 0.35;
 
+/** Scoring compares NICHES, not specific meshes, so the margin term uses one reference unit
+ *  for every genre. Calibrated from observed generations (~50g / 90min for a 75mm figurine).
+ *  Each card still shows the real economics of its own mesh. */
+export const REFERENCE_PRINT = { grams: 50, printMinutes: 90 } as const;
+
 const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 /** log-compressed: the 2nd corroborating source matters far more than the 12th */
 const logn = (v: number, cap: number) => clamp(Math.log1p(Math.max(0, v)) / Math.log1p(cap), 0, 1);

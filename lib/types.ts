@@ -45,11 +45,10 @@ export type Market = {
 
 export type Concept = {
   genre: string;
-  opportunityScore: number;
   reasoning: string;
   conceptName: string;
   conceptDescription: string;
-  threeDPrompt: string;
+  hunyuanPrompt: string;
   listingTitle: string;
   listingDescription: string;
   tags: string[];
@@ -74,8 +73,10 @@ export type CardResult = {
   concept: Concept;
   market: Market;
   evidence: Evidence[];
+  scored: import("./score").Scored | null;
   meshUrl: string | null;
+  conceptImageUrl?: string | null;
   meshError?: string;
   print: PrintCheck | null;
-  margin: number | null;
+  economics: import("./economics").Economics | null;
 };
