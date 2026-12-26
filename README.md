@@ -69,3 +69,7 @@ scripts/      Local print check, cache prewarm, and stage tests
 npm run test:score    # scoring rules
 npm run test:econ     # fees and costs
 ```
+
+## Team
+
+[Pranav Achar](https://github.com/PranavAchar01) & [Sahiel Bose](https://github.com/sahielbose)
