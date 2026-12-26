@@ -1,5 +1,7 @@
 # FigureForge 🏆 - 1st Place, Best Use of Apify, Moonlighting with Gemini + Exa
 
+**Team:** [Pranav Achar](https://github.com/PranavAchar01) & [Sahiel Bose](https://github.com/sahielbose)
+
 **Finds a figurine people want but can't buy, designs it, models it in 3D, and prices it.**
 
 [![Live demo](https://img.shields.io/badge/demo-live-brightgreen)](https://figure-forge-black.vercel.app)
@@ -30,6 +32,34 @@ flowchart LR
 5. **Gemini** turns the research into original concepts and Etsy listing copy.
 6. **Flux and Hunyuan3D** on fal.ai generate the 3D model.
 7. **trimesh** checks that it can be printed, then the app works out Etsy fees, materials, labor, and postage.
+
+## Opportunity Score
+
+Each genre gets a score out of 100, calculated in [lib/score.ts](lib/score.ts):
+
+| Signal | Weight | What it measures |
+|---|---|---|
+| Demand | 25% | How many separate sources ask for it |
+| Margin | 25% | Profit left after fees and costs |
+| Saturation | 20% | How many Etsy listings already compete |
+| Entrenchment | 15% | How established the current shops are |
+| Price spread | 10% | Room to charge more than the median |
+| Supply | 5% | How many different shops sell it |
+
+A genre that would lose money scores 0, however popular it is. If a signal is missing, the other weights are rescaled instead of guessing a value.
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| App | Next.js 16, React 19, TypeScript, Tailwind |
+| Search | Exa |
+| Market data | Apify (`etsy-keyword-tool` and `etsy-listings-scraper`) |
+| Reasoning and design | Gemini |
+| 3D generation | Flux and Hunyuan3D on fal.ai |
+| 3D viewer | three.js |
+| Print check | Python and trimesh |
+| Hosting | Vercel, with Vercel Blob for caching |
 
 ## Quick Start
 
@@ -69,7 +99,3 @@ scripts/      Local print check, cache prewarm, and stage tests
 npm run test:score    # scoring rules
 npm run test:econ     # fees and costs
 ```
-
-## Team
-
-[Pranav Achar](https://github.com/PranavAchar01) & [Sahiel Bose](https://github.com/sahielbose)
